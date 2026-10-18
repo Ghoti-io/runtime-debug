@@ -86,7 +86,7 @@ includes them all.
 
 | Header | Holds |
 | --- | --- |
-| `model.h` | `GRDBG_Debugger`: attached to a context under a cardinality-one YIELD key. Line breakpoints (`grdbg_debugger_set_breakpoints` replaces a source's whole set), `step` (in, over, out), `continue`, `request_pause`, `disarm`, and the state of a stop: frames, scopes and variables. Knows nothing of JSON or of any protocol |
+| `model.h` | `GRDBG_Debugger`: attached to a context under a cardinality-one YIELD key. Line and exact instruction breakpoints, instruction stepping, `continue`, `request_pause`, `disarm`, and the state of a stop: frames, scopes, variables and read-only memory. `GRDBG_FrameIdentity` gives a frame's full-width function/offset and optional name through a size-checked output, leaving the stable `GRDBG_Frame` layout unchanged. Knows nothing of JSON or of any protocol |
 | `dap.h` | `GRDBG_Dap`: a Debug Adapter Protocol session. `serve` answers requests until one asks the host to proceed, and `notify_stopped` and `notify_finished` emit the events |
 | `transport.h` | `GRDBG_Transport`: a stream pair the host binds (a leading `size`, defined with `GRDBG_TRANSPORT_INIT(user, read, write, close)`), with ready-made ones over POSIX descriptors and a memory buffer |
 | `limits.h` | `GRDBG_Limits`: the caps on headers, messages, JSON depth, breakpoints, frames and variables, with `grdbg_limits_default` |
@@ -122,6 +122,16 @@ frames, a location is (file, line). *In* stops at the next poll whose
 different location, or a smaller depth; *out* at the next poll with a smaller
 depth, and with no outer frame it runs to the end. A breakpoint reached on the
 way wins; a pause for any other reason cancels the step.
+
+Instruction granularity is advertised and accepted for `next` and `stepIn`.
+`next` uses one-instruction step-over, so a call returns to its caller before
+the stop; `stepIn` stops at the next instruction identity, including a callee
+entry. Source-less frames use the exact identity for the next step-in stop.
+
+Instruction references are engine-scoped: DAP uses
+`grdbg:<engine-id>:<function>:<offset>`. The context-local engine id is part
+of the identity, so equal function/offset pairs in different engines cannot
+share a breakpoint or a verification result.
 
 **Threads.** A debugger is used from its context's owner thread; every
 function that acts on it refuses another thread with `GRDBG_ERR_INVALID` (its

@@ -87,7 +87,8 @@ static GRCORE_Step fuzz_entry(GRCORE_Context * context, void * state) {
       if (grcore_stack_push(stack, 1, SLOTS, &ref) != GRCORE_OK) {
         return GRCORE_STEP_UNWOUND;
       }
-      grcore_stack_set_identity(stack, ref, (GRCORE_PollIdentity){i, 10 + i});
+      grcore_stack_set_identity(stack, ref,
+          (GRCORE_PollIdentity){i, 10 + i, 0});
       uint64_t * slots = grcore_stack_slots(stack, ref);
       for (size_t s = 0; s < SLOTS; s++) {
         slots[s] = (i + 1) * 100 + s;

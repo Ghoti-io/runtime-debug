@@ -317,7 +317,8 @@ inline GRCORE_Step entry(GRCORE_Context * context, void * state) {
     const Stmt & s = f.code[pc];
 
     if (s.op == Op::NATIVE) {
-      grcore_stack_set_identity(stack, top, GRCORE_PollIdentity{fn, pc});
+      grcore_stack_set_identity(stack, top,
+          GRCORE_PollIdentity{fn, pc, 0});
       ++t->polls;
       if (grcore_runtime_poll(context, 1, locate(context, fn, pc)) != GRCORE_OK) {
         return GRCORE_STEP_UNWOUND;
@@ -393,7 +394,8 @@ inline GRCORE_Step entry(GRCORE_Context * context, void * state) {
         }
         break;
       case Op::CALL:
-        grcore_stack_set_identity(stack, top, GRCORE_PollIdentity{fn, pc});
+        grcore_stack_set_identity(stack, top,
+            GRCORE_PollIdentity{fn, pc, 0});
         slots[1] = static_cast<uint64_t>(next);
         if (!push_frame(t, context, s.callee)) {
           return GRCORE_STEP_UNWOUND;

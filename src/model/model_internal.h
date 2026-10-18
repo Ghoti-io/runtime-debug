@@ -45,6 +45,10 @@ typedef struct GRDBG_Breakpoint {
   uint64_t id;   ///< Unique within the debugger; never reused.
   char * source; ///< Owned.
   int line;      ///< 1-based.
+  uint64_t function;
+  uint64_t offset;
+  uint32_t engine;
+  bool instruction;
 } GRDBG_Breakpoint;
 
 /** @brief A block of the arena that holds a stop's strings. */
@@ -58,6 +62,7 @@ typedef struct GRDBG_Chunk {
 typedef struct GRDBG_SnapFrame {
   GRCORE_AbstractFrame frame;
   char name[24];
+  char * function_name;
 } GRDBG_SnapFrame;
 
 struct GRDBG_Debugger {
@@ -82,11 +87,15 @@ struct GRDBG_Debugger {
   const char * step_file;     ///< The engine's own string, per the location
                               ///< contract.
   int step_line;
+  uint64_t step_function;
+  uint64_t step_offset;
+  uint32_t step_engine;
   bool pause_requested;
 
   GRDBG_StopReason stop_reason;
 
   uint64_t generation;
+  uint64_t snapshot_run_epoch;
   bool have_snapshot;
   GRDBG_SnapFrame * frames;
   size_t frame_count;         ///< Recorded.

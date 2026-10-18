@@ -110,6 +110,12 @@ has not been shown.
 the engine's function and offset numbering, or the adapter to keep a table from
 lines to identities that only the engine can build.
 
+Instruction breakpoints are a separate exact-identity operation. Their key
+includes the context-local engine id as well as the function and offset; DAP
+serializes it as `grdbg:<engine-id>:<function>:<offset>`. Validation dispatches
+only to that engine descriptor. A reference without the owning engine is
+rejected rather than guessed from a possibly colliding function word.
+
 ### What a line breakpoint needs from an engine (the contract for story 13)
 
 A breakpoint can only fire where the engine *polls*. An engine that polls only
@@ -140,6 +146,12 @@ starts from.
   line recurs below.
 - *Out* stops at the next poll with a smaller depth. With no outer frame no
   poll has one, so it runs to the end.
+
+For source-mapped engines, movement is determined by `(file, line)` even when
+the engine id changes between polls; this supports transitions across engines
+that report the same source location. For line-zero engines, movement uses the
+complete poll identity `(engine, function, offset)` so instruction stepping
+remains exact and isolated across engines.
 
 A breakpoint reached on the way wins and is reported as a breakpoint, and the
 step is cancelled by it. A pause of any other cause (a budget, an interrupt)
@@ -344,18 +356,29 @@ stack ten thousand frames deep costs a thousand records.
 
 ## DAP surface
 
-The requests are `initialize` (capabilities: only
-`supportsConfigurationDoneRequest`; then the `initialized` event), `launch` and
+The requests are `initialize` (capabilities:
+`supportsConfigurationDoneRequest`, `supportsInstructionBreakpoints`,
+`supportsSteppingGranularity` and `supportsReadMemoryRequest`; then the
+`initialized` event), `launch` and
 `attach` (accepted and ignored: the host already started the context),
 `setBreakpoints` (line breakpoints only; conditions, hit counts and log messages
-are ignored and the capabilities do not claim them), `setExceptionBreakpoints`,
+are ignored and the capabilities do not claim them),
+`setInstructionBreakpoints` (full-width identities, with validation when an
+engine supplies a boundary checker), `setExceptionBreakpoints`,
 `configurationDone`, `threads` (one thread, id 1, `main`), `stackTrace`,
-`scopes`, `variables`, `continue`, `next`, `stepIn`, `stepOut`, `pause` (a no-op
+`scopes`, `variables`, `readMemory` (bounded, read-only, with an omitted offset meaning
+zero and negative offsets checked against the memory boundary), `continue`,
+`next`, `stepIn`, `stepOut`, `pause` (a no-op
 while stopped: pausing a running guest needs the host to post
 `GRCORE_REQUEST_INTERRUPT`, since the adapter cannot reach a running guest from
 another thread), `evaluate` (a variable name looked up in the frame's scopes,
 innermost first; anything else is `success:false` with `evaluation of
 expressions is not supported`), `terminate` and `disconnect`.
+
+An instruction reference is reported verified only when a registered engine
+recognizes the exact function/offset boundary. Unknown identities remain
+installed as pending breakpoints and are reported unverified; a recognized
+engine rejects a non-instruction offset and it is not installed.
 
 The events are `initialized`, `stopped` (`breakpoint` with `hitBreakpointIds`,
 `step`, or `pause` with a `description` naming the core key that caused it, such

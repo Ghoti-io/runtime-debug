@@ -435,7 +435,7 @@ TEST(NotARequest, AnEmbeddedNulOrNonStringCommandOrArgumentIsAnErrorNotAFault) {
 // The surface
 // ---------------------------------------------------------------------------
 
-TEST(Surface, InitializeAnswersWithOnlyTheConfigurationDoneCapabilityThenInitialized) {
+TEST(Surface, InitializeAdvertisesSupportedInstructionSteppingThenInitialized) {
   Fixture f(request(1, "initialize", R"({"adapterID":"x"})") + request(2, "disconnect"));
   GRDBG_ServeResult r;
   ASSERT_EQ(f.serve(&r), GRDBG_OK);
@@ -443,8 +443,28 @@ TEST(Surface, InitializeAnswersWithOnlyTheConfigurationDoneCapabilityThenInitial
   ASSERT_GE(all.size(), 3u);
   EXPECT_EQ(all[0].command(), "initialize");
   EXPECT_EQ(all[0].text(),
-      R"({"seq":1,"type":"response","request_seq":1,"success":true,"command":"initialize","body":{"supportsConfigurationDoneRequest":true}})");
+      R"({"seq":1,"type":"response","request_seq":1,"success":true,"command":"initialize","body":{"supportsConfigurationDoneRequest":true,"supportsInstructionBreakpoints":true,"supportsSteppingGranularity":true,"supportsReadMemoryRequest":true}})");
   EXPECT_EQ(all[1].text(), R"({"seq":2,"type":"event","event":"initialized"})");
+}
+
+TEST(Surface, InstructionReferencesPreserveFullWidthUnverifiedIdentities) {
+  const std::string reference="grdbg:1:9223372036854775833:9223372036854775850";
+  Fixture f(request(1,"setInstructionBreakpoints",
+      "{\"breakpoints\":[{\"instructionReference\":\""+reference+
+      "\"}]}")+request(2,"configurationDone"));
+  GRDBG_ServeResult result;
+  ASSERT_EQ(f.serve(&result),GRDBG_OK);
+  ASSERT_EQ(result,GRDBG_SERVE_RESUME);
+  const auto messages=f.out();
+  ASSERT_EQ(messages.size(),2u);
+  EXPECT_TRUE(messages[0].success());
+  EXPECT_FALSE(messages[0].boolean("body.breakpoints.0.verified"));
+  EXPECT_TRUE(messages[0].has("body.breakpoints.0.id"));
+  EXPECT_EQ(messages[0].str("body.breakpoints.0.instructionReference"),
+      reference);
+  EXPECT_EQ(messages[0].str("body.breakpoints.0.message"),
+      "engine cannot verify this instruction identity");
+  EXPECT_EQ(grdbg_debugger_breakpoint_count(f.w.dbg),1u);
 }
 
 TEST(Surface, LaunchAttachAndExceptionBreakpointsAreAcceptedAndDoNothing) {

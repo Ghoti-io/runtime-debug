@@ -35,7 +35,8 @@
 GRDBG_Result grdbg_debugger_step(GRDBG_Debugger * d, GRDBG_StepKind kind) {
   if (d == NULL || !grdbg_owned(d) ||
       (kind != GRDBG_STEP_IN && kind != GRDBG_STEP_OVER &&
-          kind != GRDBG_STEP_OUT)) {
+          kind != GRDBG_STEP_OUT && kind != GRDBG_STEP_INSTRUCTION &&
+          kind != GRDBG_STEP_OVER_INSTRUCTION)) {
     return GRDBG_ERR_INVALID;
   }
   GRDBG_Result r = grdbg_snapshot_ensure(d);
@@ -45,9 +46,15 @@ GRDBG_Result grdbg_debugger_step(GRDBG_Debugger * d, GRDBG_StepKind kind) {
   /* The start of the step, read before anything is forgotten. */
   const char * file = NULL;
   int line = 0;
+  d->step_function = 0;
+  d->step_offset = 0;
+  d->step_engine = 0;
   if (d->frame_count > 0) {
     file = d->frames[0].frame.location.file;
     line = d->frames[0].frame.location.line;
+    d->step_function = d->frames[0].frame.identity.function;
+    d->step_offset = d->frames[0].frame.identity.offset;
+    d->step_engine = d->frames[0].frame.identity.engine;
   }
   size_t depth = d->frame_total;
   r = grdbg_arm_for(d, true);

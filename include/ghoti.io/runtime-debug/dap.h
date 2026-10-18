@@ -56,6 +56,14 @@
  *     ::grdbg_dap_serve once more, because the client's `disconnect` comes
  *     after `terminated` and wants an answer.
  *
+ * The adapter supports exact instruction breakpoints. A stack frame's
+ * `instructionPointerReference` is `grdbg:<function>:<offset>` in unsigned
+ * decimal; a client may use it in `setInstructionBreakpoints`, with the
+ * request's signed `offset` applied relative to that instruction. At a stop,
+ * a `Linear memories` scope lists each exposed memory. Its variables carry
+ * `memoryReference` values `grdbg-memory:<frame-id>:<memory-index>` for the
+ * standard `readMemory` request. These references expire when the stop changes.
+ *
  * `examples/dap_session.c` is that loop. A pause of a running guest needs the
  * host to post `GRCORE_REQUEST_INTERRUPT` itself.
  *

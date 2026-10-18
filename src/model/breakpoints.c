@@ -62,6 +62,13 @@ GRDBG_Result grdbg_debugger_set_breakpoints(GRDBG_Debugger * d,
       !grdbg_owned(d)) {
     return GRDBG_ERR_INVALID;
   }
+  /* Reject impossible requests before touching caller-owned arrays. */
+  if (count > d->limits.max_breakpoints ||
+      count > SIZE_MAX / sizeof(GRDBG_Breakpoint) ||
+      count > SIZE_MAX / sizeof(uint64_t) ||
+      count > UINT64_MAX - d->next_id) {
+    return GRDBG_ERR_LIMIT;
+  }
   for (size_t i = 0; i < count; i++) {
     if (lines[i] < 1) {
       return GRDBG_ERR_INVALID;
@@ -69,15 +76,19 @@ GRDBG_Result grdbg_debugger_set_breakpoints(GRDBG_Debugger * d,
   }
   size_t keep = 0;
   for (size_t i = 0; i < d->bp_count; i++) {
-    if (strcmp(d->bps[i].source, source) != 0) {
+    if (d->bps[i].instruction || strcmp(d->bps[i].source, source) != 0) {
       keep++;
     }
   }
-  if (count > d->limits.max_breakpoints ||
-      keep > d->limits.max_breakpoints - count) {
+  if (keep > d->limits.max_breakpoints - count || keep > SIZE_MAX - count) {
     return GRDBG_ERR_LIMIT;
   }
   size_t total = keep + count;
+  if (count > UINT64_MAX - d->next_id ||
+      total > SIZE_MAX / sizeof(GRDBG_Breakpoint) ||
+      total > SIZE_MAX / sizeof(uint64_t)) {
+    return GRDBG_ERR_LIMIT;
+  }
 
   /* Build the new table beside the old one. */
   GRDBG_Breakpoint * table = NULL;
@@ -97,7 +108,7 @@ GRDBG_Result grdbg_debugger_set_breakpoints(GRDBG_Debugger * d,
   }
   size_t n = 0;
   for (size_t i = 0; i < d->bp_count; i++) {
-    if (strcmp(d->bps[i].source, source) != 0) {
+    if (d->bps[i].instruction || strcmp(d->bps[i].source, source) != 0) {
       table[n++] = d->bps[i]; /* moved: the old table gives it up on commit */
     }
   }
@@ -110,6 +121,9 @@ GRDBG_Result grdbg_debugger_set_breakpoints(GRDBG_Debugger * d,
     table[n + made].id = d->next_id + made;
     table[n + made].source = copy;
     table[n + made].line = lines[made];
+    table[n + made].function = 0;
+    table[n + made].offset = 0;
+    table[n + made].instruction = false;
   }
   if (made < count) {
     for (size_t i = 0; i < made; i++) {
@@ -134,7 +148,7 @@ GRDBG_Result grdbg_debugger_set_breakpoints(GRDBG_Debugger * d,
 
   /* Commit. The old entries of this source are released; the rest moved. */
   for (size_t i = 0; i < d->bp_count; i++) {
-    if (strcmp(d->bps[i].source, source) == 0) {
+    if (!d->bps[i].instruction && strcmp(d->bps[i].source, source) == 0) {
       grdbg_free(d, d->bps[i].source);
     }
   }
@@ -150,6 +164,70 @@ GRDBG_Result grdbg_debugger_set_breakpoints(GRDBG_Debugger * d,
   for (size_t i = 0; i < count; i++) {
     out_ids[i] = table[n + i].id;
   }
+  d->next_id += count;
+  return GRDBG_OK;
+}
+
+GRDBG_Result grdbg_debugger_set_instruction_breakpoints(GRDBG_Debugger * d,
+    const char * source, const GRCORE_PollIdentity * identities, size_t count,
+    uint64_t * out_ids) {
+  if (d == NULL || source == NULL ||
+      (count > 0 && (identities == NULL || out_ids == NULL)) ||
+      !grdbg_owned(d)) return GRDBG_ERR_INVALID;
+  /* Reject impossible requests before touching caller-owned arrays. */
+  if (count > d->limits.max_breakpoints ||
+      count > SIZE_MAX / sizeof(GRDBG_Breakpoint) ||
+      count > SIZE_MAX / sizeof(uint64_t) ||
+      count > UINT64_MAX - d->next_id) return GRDBG_ERR_LIMIT;
+  for(size_t i=0;i<count;i++)
+    if(identities[i].engine==0)return GRDBG_ERR_INVALID;
+  size_t keep = 0;
+  for (size_t i = 0; i < d->bp_count; i++)
+    if (!(d->bps[i].instruction && strcmp(d->bps[i].source, source) == 0))
+      keep++;
+  if (keep > d->limits.max_breakpoints - count || keep > SIZE_MAX - count)
+    return GRDBG_ERR_LIMIT;
+  size_t total = keep + count;
+  if (count > UINT64_MAX - d->next_id ||
+      total > SIZE_MAX / sizeof(GRDBG_Breakpoint) ||
+      total > SIZE_MAX / sizeof(uint64_t)) return GRDBG_ERR_LIMIT;
+  GRDBG_Breakpoint * table = total ? grdbg_alloc(d, total * sizeof *table) : NULL;
+  if (total && table == NULL) return GRDBG_ERR_OOM;
+  uint64_t * hits = NULL;
+  if (total > d->hit_capacity) {
+    hits = grdbg_alloc(d, total * sizeof *hits);
+    if (hits == NULL) { grdbg_free(d, table); return GRDBG_ERR_OOM; }
+  }
+  size_t n = 0;
+  for (size_t i = 0; i < d->bp_count; i++)
+    if (!(d->bps[i].instruction && strcmp(d->bps[i].source, source) == 0))
+      table[n++] = d->bps[i];
+  size_t made = 0;
+  for (; made < count; made++) {
+    char * copy = copy_string(d, source);
+    if (copy == NULL) break;
+    table[n + made] = (GRDBG_Breakpoint){.id=d->next_id + made,
+      .source=copy, .line=0, .function=identities[made].function,
+      .offset=identities[made].offset, .engine=identities[made].engine,
+      .instruction=true};
+  }
+  if (made < count) {
+    for (size_t i = 0; i < made; i++) grdbg_free(d, table[n + i].source);
+    grdbg_free(d, table); grdbg_free(d, hits); return GRDBG_ERR_OOM;
+  }
+  GRDBG_Result armed = grdbg_arm_for(d,
+      total > 0 || d->step != GRDBG_STEP_NONE || d->pause_requested);
+  if (armed != GRDBG_OK) {
+    for (size_t i = 0; i < count; i++) grdbg_free(d, table[n + i].source);
+    grdbg_free(d, table); grdbg_free(d, hits); return armed;
+  }
+  for (size_t i = 0; i < d->bp_count; i++)
+    if (d->bps[i].instruction && strcmp(d->bps[i].source, source) == 0)
+      grdbg_free(d, d->bps[i].source);
+  grdbg_free(d, d->bps); d->bps = table;
+  d->bp_count = total; d->bp_capacity = total;
+  if (hits != NULL) { grdbg_free(d, d->hits); d->hits = hits; d->hit_capacity = total; }
+  for (size_t i = 0; i < count; i++) out_ids[i] = table[n + i].id;
   d->next_id += count;
   return GRDBG_OK;
 }

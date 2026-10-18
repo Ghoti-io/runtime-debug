@@ -83,6 +83,7 @@
 
 #include <ghoti.io/runtime-core/b/context.h>
 #include <ghoti.io/runtime-core/b/key.h>
+#include <ghoti.io/runtime-core/a/stack.h>
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -103,12 +104,14 @@ typedef enum {
   GRDBG_STOP_PAUSE       ///< ::grdbg_debugger_request_pause asked for it.
 } GRDBG_StopReason;
 
-/** @brief The three steps. */
+/** @brief Source and instruction granular stepping modes. */
 typedef enum {
   GRDBG_STEP_NONE = 0, ///< Not stepping.
   GRDBG_STEP_IN,       ///< Stop at the next poll that is somewhere else.
   GRDBG_STEP_OVER,     ///< ...without going into a call made on the way.
-  GRDBG_STEP_OUT       ///< Stop in the caller.
+  GRDBG_STEP_OUT,      ///< Stop in the caller.
+  GRDBG_STEP_INSTRUCTION, ///< Stop at the next distinct poll identity.
+  GRDBG_STEP_OVER_INSTRUCTION ///< Step one instruction, over calls.
 } GRDBG_StepKind;
 
 /** @brief What a scope is. */
@@ -127,11 +130,23 @@ typedef enum {
 /** @brief One frame of the stack at a stop. */
 typedef struct GRDBG_Frame {
   size_t depth;        ///< Zero for the innermost frame.
-  const char * name;   ///< "frame N", N from 1; the abstract frame has no name.
+  const char * name;   ///< "frame N", N from 1; valid until the stop changes.
   const char * file;   ///< The engine's name for where it is; NULL if none.
   int line;            ///< 1-based; zero if there is none.
   const char * engine; ///< The engine descriptor's name; may be NULL.
 } GRDBG_Frame;
+
+/** @brief Versioned instruction identity and engine namespace for a frame. */
+typedef struct GRDBG_FrameIdentity {
+  size_t size;                 ///< Set to sizeof(GRDBG_FrameIdentity).
+  const char * function_name;  ///< Engine-provided name; valid until stop changes.
+  uint64_t function;           ///< Full-width engine-defined function identity.
+  uint64_t offset;             ///< Full-width engine instruction offset.
+  uint32_t engine;             ///< Context-local engine namespace.
+} GRDBG_FrameIdentity;
+
+#define GRDBG_FRAME_IDENTITY_INIT \
+  { sizeof(GRDBG_FrameIdentity), NULL, 0, 0, 0 }
 
 /** @brief One scope of a frame. */
 typedef struct GRDBG_Scope {
@@ -146,6 +161,13 @@ typedef struct GRDBG_Variable {
   const char * text;    ///< The engine's inspector's text; never NULL.
   GRDBG_ValueKind kind; ///< The slot kind.
 } GRDBG_Variable;
+
+/** @brief A read-only memory region reported by a stopped engine.
+ * The engine-owned name is borrowed and valid until the stop changes. */
+typedef struct GRDBG_Memory {
+  const char * name;
+  uint64_t size_bytes;
+} GRDBG_Memory;
 
 /** @brief What ::grdbg_debugger_stopped says about the pause in progress. */
 typedef struct GRDBG_Stop {
@@ -241,6 +263,14 @@ GRDBG_API GRDBG_Result grdbg_debugger_set_breakpoints(
     GRDBG_Debugger * debugger, const char * source, const int * lines,
     size_t count, uint64_t * out_ids);
 
+/** @brief Replaces one named set's exact instruction breakpoints.
+ * The source string groups replacements; each identity is matched by its
+ * context-local engine id and full-width (function, offset) pair. An identity
+ * without a registered engine id is invalid. */
+GRDBG_API GRDBG_Result grdbg_debugger_set_instruction_breakpoints(
+    GRDBG_Debugger * debugger, const char * source,
+    const GRCORE_PollIdentity * identities, size_t count, uint64_t * out_ids);
+
 /**
  * @brief How many breakpoints the debugger holds.
  *
@@ -263,14 +293,18 @@ GRDBG_API bool grdbg_debugger_armed(const GRDBG_Debugger * debugger);
  * @brief Starts a step from the stop in progress.
  *
  * Stepping is measured on the abstract frame walk: depth is the number of
- * frames and a location is (file, line). *In* stops at the next poll whose
- * (location, depth) differs from the start. *Over* stops at the next poll with
- * depth not greater than the start and a different location, or with a smaller
- * depth. *Out* stops at the next poll with a smaller depth; with no outer frame
+ * frames. Line engines use (file, line); instruction engines with line zero
+ * use their full-width (function, offset) poll identity. For a line-zero
+ * engine, *In* stops on entry to a deeper frame or another function at the
+ * same depth, *Over* stops after the current function returns or changes at
+ * the same depth, and *Out* stops at a smaller depth. Line engines retain
+ * source-location stepping. *Instruction* stops at the next distinct
+ * full-width identity. With no outer frame
  * it runs to the end. A breakpoint reached on the way wins and is reported as
  * one; a pause of any other cause cancels the step (see
  * ::grdbg_debugger_stopped). This does not resume: the host resumes the
- * context.
+ * context. ::GRDBG_STEP_INSTRUCTION stops at the next distinct poll identity;
+ * ::GRDBG_STEP_OVER_INSTRUCTION takes that step without stopping in callees.
  *
  * @param debugger The debugger.
  * @param kind The step.
@@ -361,6 +395,13 @@ GRDBG_API GRDBG_Result grdbg_debugger_frames(GRDBG_Debugger * debugger,
 GRDBG_API GRDBG_Result grdbg_debugger_frame(
     GRDBG_Debugger * debugger, size_t index, GRDBG_Frame * out_frame);
 
+/** @brief Reads a frame's exact instruction identity and optional function name.
+ * `out_identity->size` must be at least sizeof(GRDBG_FrameIdentity); larger
+ * sizes are accepted and unknown trailing storage is left untouched. */
+GRDBG_API GRDBG_Result grdbg_debugger_frame_identity(
+    GRDBG_Debugger * debugger, size_t index,
+    GRDBG_FrameIdentity * out_identity);
+
 /**
  * @brief How many scopes a frame has.
  *
@@ -418,6 +459,16 @@ GRDBG_API GRDBG_Result grdbg_debugger_variable(GRDBG_Debugger * debugger,
 GRDBG_API GRDBG_Result grdbg_debugger_find_variable(GRDBG_Debugger * debugger,
     size_t frame, const char * name, bool * out_found,
     GRDBG_Variable * out_variable);
+
+/** @brief Enumerates and reads engine memory while its context is readable.
+ * The returned memory name is valid only until the stop changes. A read copies
+ * the requested bytes and fails without writing them when the range is invalid. */
+GRDBG_API GRDBG_Result grdbg_debugger_memory_count(
+    GRDBG_Debugger * debugger, size_t frame, size_t * out_count);
+GRDBG_API GRDBG_Result grdbg_debugger_memory(GRDBG_Debugger * debugger,
+    size_t frame, size_t index, GRDBG_Memory * out_memory);
+GRDBG_API GRDBG_Result grdbg_debugger_read_memory(GRDBG_Debugger * debugger,
+    size_t frame, size_t index, uint64_t offset, void * buffer, size_t size);
 
 /**
  * @brief A number that changes whenever what the debugger returned earlier

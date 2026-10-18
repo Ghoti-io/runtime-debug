@@ -142,7 +142,8 @@ static void world_open(World * w, size_t frames, bool attach) {
     if (grcore_stack_push(stack, w->engine, 2, &ref) != GRCORE_OK) {
       setup_failed("stack push");
     }
-    if (grcore_stack_set_identity(stack, ref, (GRCORE_PollIdentity){i, i + 1}) != GRCORE_OK) {
+    if (grcore_stack_set_identity(stack, ref,
+        (GRCORE_PollIdentity){i, i + 1, 0}) != GRCORE_OK) {
       setup_failed("set identity");
     }
   }

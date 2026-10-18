@@ -125,6 +125,9 @@ GRDBG_Result grdbg_snapshot_ensure(GRDBG_Debugger * d) {
     return GRDBG_ERR_INVALID;
   }
   if (d->have_snapshot) {
+    if (d->snapshot_run_epoch != grcore_context_run_epoch(d->context)) {
+      return GRDBG_ERR_INVALID;
+    }
     return GRDBG_OK;
   }
   GRCORE_FrameWalk walk;
@@ -133,6 +136,7 @@ GRDBG_Result grdbg_snapshot_ensure(GRDBG_Debugger * d) {
   }
   d->frame_count = 0;
   d->frame_total = 0;
+  d->snapshot_run_epoch = grcore_context_run_epoch(d->context);
   GRCORE_AbstractFrame frame;
   while (grcore_frame_walk_next(&walk, &frame)) {
     if (d->frame_total < d->limits.max_frames) {
@@ -157,6 +161,13 @@ GRDBG_Result grdbg_snapshot_ensure(GRDBG_Debugger * d) {
       GRDBG_SnapFrame * slot = &d->frames[d->frame_count++];
       slot->frame = frame;
       snprintf(slot->name, sizeof slot->name, "frame %zu", d->frame_total + 1);
+      const char * function_name=grcore_frame_function_name(&frame);
+      slot->function_name=function_name!=NULL?
+          grdbg_arena_string(d,function_name,strlen(function_name)):NULL;
+      if(function_name!=NULL&&slot->function_name==NULL){
+        grdbg_invalidate(d);
+        return GRDBG_ERR_OOM;
+      }
     }
     d->frame_total++;
   }
@@ -164,8 +175,34 @@ GRDBG_Result grdbg_snapshot_ensure(GRDBG_Debugger * d) {
   return GRDBG_OK;
 }
 
+/* Compare the recorded frame with the same position in a fresh abstract walk.
+ * Interpreter frames have a stack reference; compiled frames instead have a
+ * native base and code site, and their guest-frame reference is only the
+ * pairing anchor (its slots are stale). */
+static bool same_live_frame(const GRCORE_AbstractFrame * saved,
+    const GRCORE_AbstractFrame * current, size_t depth) {
+  if (saved->context != current->context || saved->depth != depth ||
+      current->depth != depth || saved->identity.function !=
+          current->identity.function || saved->identity.engine !=
+          current->identity.engine || saved->identity.offset !=
+          current->identity.offset || saved->slot_count !=
+          current->slot_count)
+    return false;
+  if (saved->native_base != 0) {
+    return saved->frame.offset == 0 && saved->site != NULL &&
+        current->native_base == saved->native_base &&
+        current->frame.offset == 0 && current->site == saved->site &&
+        current->guest_frame.offset == saved->guest_frame.offset;
+  }
+  return saved->site == NULL && saved->frame.offset != 0 &&
+      current->native_base == 0 && current->frame.offset ==
+          saved->frame.offset && current->site == NULL &&
+      current->guest_frame.offset == 0;
+}
+
 /* A recorded frame, after checking that it is still a frame of this stack
- * where the stop left it. */
+ * where the stop left it. Re-walking also validates compiled frames, for which
+ * `frame.frame` is intentionally the null reference. */
 static GRDBG_Result frame_at(
     GRDBG_Debugger * d, size_t index, GRDBG_SnapFrame ** out) {
   if (d == NULL) {
@@ -180,12 +217,24 @@ static GRDBG_Result frame_at(
   }
   GRDBG_SnapFrame * f = &d->frames[index];
   const GRCORE_Stack * stack = grcore_context_stack(d->context);
-  GRCORE_PollIdentity now;
-  if (stack == NULL || !grcore_stack_frame_valid(stack, f->frame.frame) ||
-      grcore_stack_identity(stack, f->frame.frame, &now) != GRCORE_OK ||
-      now.function != f->frame.identity.function ||
-      now.offset != f->frame.identity.offset) {
+  GRCORE_FrameWalk walk;
+  GRCORE_AbstractFrame current;
+  if (stack == NULL || grcore_frame_walk_begin(d->context, &walk) !=
+      GRCORE_OK) {
     return GRDBG_ERR_INVALID;
+  }
+  for (size_t depth = 0; depth <= index; ++depth) {
+    if (!grcore_frame_walk_next(&walk, &current)) return GRDBG_ERR_INVALID;
+  }
+  if (!same_live_frame(&f->frame, &current, index)) return GRDBG_ERR_INVALID;
+  if (f->frame.native_base == 0) {
+    GRCORE_PollIdentity now;
+    if (!grcore_stack_frame_valid(stack, f->frame.frame) ||
+        grcore_stack_identity(stack, f->frame.frame, &now) != GRCORE_OK ||
+        now.function != f->frame.identity.function ||
+        now.engine != f->frame.identity.engine ||
+        now.offset != f->frame.identity.offset)
+      return GRDBG_ERR_INVALID;
   }
   *out = f;
   return GRDBG_OK;
@@ -224,6 +273,22 @@ GRDBG_Result grdbg_debugger_frame(
   out->file = f->frame.location.file;
   out->line = f->frame.location.line;
   out->engine = f->frame.descriptor != NULL ? f->frame.descriptor->name : NULL;
+  return GRDBG_OK;
+}
+
+GRDBG_Result grdbg_debugger_frame_identity(GRDBG_Debugger *d,size_t index,
+    GRDBG_FrameIdentity *out) {
+  if(out==NULL||out->size<offsetof(GRDBG_FrameIdentity,engine))
+    return GRDBG_ERR_INVALID;
+  size_t output_size=out->size;
+  GRDBG_SnapFrame *f;
+  GRDBG_Result result=frame_at(d,index,&f);
+  if(result!=GRDBG_OK)return result;
+  out->function_name=f->function_name;
+  out->function=f->frame.identity.function;
+  out->offset=f->frame.identity.offset;
+  if(output_size>=offsetof(GRDBG_FrameIdentity,engine)+sizeof(out->engine))
+    out->engine=f->frame.identity.engine;
   return GRDBG_OK;
 }
 
@@ -402,4 +467,64 @@ GRDBG_Result grdbg_debugger_find_variable(GRDBG_Debugger * d, size_t frame,
   }
   *out_found = false;
   return GRDBG_OK;
+}
+
+GRDBG_Result grdbg_debugger_memory_count(GRDBG_Debugger * d, size_t frame,
+    size_t * out_count) {
+  GRDBG_SnapFrame *snapshot;
+  if (out_count == NULL) {
+    return GRDBG_ERR_INVALID;
+  }
+  GRDBG_Result result = frame_at(d, frame, &snapshot);
+  if (result != GRDBG_OK) {
+    return result;
+  }
+  *out_count = grcore_frame_memory_count(&snapshot->frame);
+  return GRDBG_OK;
+}
+GRDBG_Result grdbg_debugger_memory(GRDBG_Debugger * d, size_t frame,
+    size_t index, GRDBG_Memory * out_memory) {
+  GRDBG_SnapFrame *snapshot;
+  if (out_memory == NULL) {
+    return GRDBG_ERR_INVALID;
+  }
+  GRDBG_Result result = frame_at(d, frame, &snapshot);
+  if (result != GRDBG_OK) {
+    return result;
+  }
+  GRCORE_MemoryInfo info;
+  GRCORE_Result memory_result = grcore_frame_memory(&snapshot->frame, index,
+      &info);
+  if (memory_result == GRCORE_ERR_OOM) {
+    return GRDBG_ERR_OOM;
+  }
+  if (memory_result == GRCORE_ERR_LIMIT) {
+    return GRDBG_ERR_LIMIT;
+  }
+  if (memory_result != GRCORE_OK) {
+    return GRDBG_ERR_INVALID;
+  }
+  out_memory->name = info.name != NULL ? info.name : "";
+  out_memory->size_bytes = info.size_bytes;
+  return GRDBG_OK;
+}
+GRDBG_Result grdbg_debugger_read_memory(GRDBG_Debugger * d, size_t frame,
+    size_t index, uint64_t offset, void * buffer, size_t size) {
+  GRDBG_SnapFrame *snapshot;
+  if (size > 0 && buffer == NULL) {
+    return GRDBG_ERR_INVALID;
+  }
+  GRDBG_Result result = frame_at(d, frame, &snapshot);
+  if (result != GRDBG_OK) {
+    return result;
+  }
+  GRCORE_Result memory_result = grcore_frame_memory_read(&snapshot->frame,
+      index, offset, buffer, size);
+  if (memory_result == GRCORE_ERR_OOM) {
+    return GRDBG_ERR_OOM;
+  }
+  if (memory_result == GRCORE_ERR_LIMIT) {
+    return GRDBG_ERR_LIMIT;
+  }
+  return memory_result == GRCORE_OK ? GRDBG_OK : GRDBG_ERR_INVALID;
 }

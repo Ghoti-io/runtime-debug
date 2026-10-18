@@ -87,6 +87,7 @@ typedef struct {
   const char * file;
   int line;
   size_t depth;
+  GRCORE_PollIdentity identity;
   bool valid; ///< The stack was read and has a frame.
 } Place;
 
@@ -94,6 +95,7 @@ static void read_place(GRCORE_Context * context, bool want_depth, Place * out) {
   out->file = NULL;
   out->line = 0;
   out->depth = 0;
+  out->identity = (GRCORE_PollIdentity){0, 0, 0};
   out->valid = false;
   GRCORE_FrameWalk walk;
   if (grcore_frame_walk_begin(context, &walk) != GRCORE_OK) {
@@ -106,6 +108,7 @@ static void read_place(GRCORE_Context * context, bool want_depth, Place * out) {
   out->file = frame.location.file;
   out->line = frame.location.line;
   out->depth = 1;
+  out->identity = frame.identity;
   out->valid = true;
   if (want_depth) {
     while (grcore_frame_walk_next(&walk, &frame)) {
@@ -115,7 +118,15 @@ static void read_place(GRCORE_Context * context, bool want_depth, Place * out) {
 }
 
 static bool same_place(const char * file_a, int line_a, const char * file_b,
-    int line_b) {
+    int line_b, GRCORE_PollIdentity identity_a,
+    GRCORE_PollIdentity identity_b) {
+  if (line_a == 0 && line_b == 0)
+    return identity_a.function == identity_b.function &&
+        identity_a.offset == identity_b.offset &&
+        identity_a.engine == identity_b.engine;
+  if (line_a == 0 || line_b == 0) {
+    return false;
+  }
   if (line_a != line_b) {
     return false;
   }
@@ -127,11 +138,41 @@ static bool same_place(const char * file_a, int line_a, const char * file_b,
 
 /* Whether the step the debugger started is satisfied at `place`. */
 static bool step_satisfied(const GRDBG_Debugger * d, const Place * place) {
+  bool identity_moved = place->identity.function != d->step_function ||
+      place->identity.offset != d->step_offset ||
+      place->identity.engine != d->step_engine;
   bool moved = !same_place(
-      place->file, place->line, d->step_file, d->step_line);
+      place->file, place->line, d->step_file, d->step_line,
+      place->identity,
+      (GRCORE_PollIdentity){d->step_function, d->step_offset,d->step_engine});
+  if (place->line == 0 && d->step_line == 0) {
+    switch (d->step) {
+      case GRDBG_STEP_IN:
+        return place->depth > d->step_depth ||
+            (place->depth == d->step_depth &&
+                identity_moved);
+      case GRDBG_STEP_OVER:
+        return place->depth < d->step_depth ||
+            (place->depth == d->step_depth && identity_moved);
+      case GRDBG_STEP_OUT:
+        return place->depth < d->step_depth;
+      case GRDBG_STEP_INSTRUCTION:
+        return identity_moved;
+      case GRDBG_STEP_OVER_INSTRUCTION:
+        return place->depth < d->step_depth ||
+            (place->depth == d->step_depth && identity_moved);
+      case GRDBG_STEP_NONE:
+        return false;
+    }
+  }
   switch (d->step) {
     case GRDBG_STEP_IN:
       return moved || place->depth != d->step_depth;
+    case GRDBG_STEP_INSTRUCTION:
+      return identity_moved;
+    case GRDBG_STEP_OVER_INSTRUCTION:
+      return place->depth < d->step_depth ||
+          (place->depth <= d->step_depth && identity_moved);
     case GRDBG_STEP_OVER:
       return place->depth < d->step_depth ||
           (place->depth <= d->step_depth && moved);
@@ -164,13 +205,16 @@ static void yield_poll(
   read_place(context, d->step != GRDBG_STEP_NONE, &place);
 
   size_t hits = 0;
-  if (place.file != NULL) {
-    for (size_t i = 0; i < d->bp_count; i++) {
-      if (d->bps[i].line == place.line &&
-          strcmp(d->bps[i].source, place.file) == 0) {
-        /* The array holds at least as many slots as there are breakpoints. */
-        d->hits[hits++] = d->bps[i].id;
-      }
+  for (size_t i = 0; i < d->bp_count; i++) {
+    bool matches = d->bps[i].instruction ?
+        place.valid && d->bps[i].function == place.identity.function &&
+            d->bps[i].offset == place.identity.offset &&
+            (!d->bps[i].engine||d->bps[i].engine==place.identity.engine) :
+        place.file != NULL && d->bps[i].line == place.line &&
+            strcmp(d->bps[i].source, place.file) == 0;
+    if (matches) {
+      /* The array holds at least as many slots as there are breakpoints. */
+      d->hits[hits++] = d->bps[i].id;
     }
   }
 

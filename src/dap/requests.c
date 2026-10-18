@@ -39,6 +39,7 @@
 #include "dap_internal.h"
 
 #include <limits.h>
+#include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -235,6 +236,12 @@ static GRDBG_Result do_initialize(GRDBG_Dap * dap, const GRDBG_Request * rq) {
   }
   grdbg_out_key(&out, "supportsConfigurationDoneRequest");
   grdbg_out_bool(&out, true);
+  grdbg_out_key(&out, "supportsInstructionBreakpoints");
+  grdbg_out_bool(&out, true);
+  grdbg_out_key(&out, "supportsSteppingGranularity");
+  grdbg_out_bool(&out, true);
+  grdbg_out_key(&out, "supportsReadMemoryRequest");
+  grdbg_out_bool(&out, true);
   r = grdbg_response_end(dap, rq, &out);
   if (r != GRDBG_OK) {
     return r;
@@ -349,6 +356,205 @@ static GRDBG_Result do_set_breakpoints(
   return result;
 }
 
+static bool parse_u64_part(const char **cursor, uint64_t *out, char delimiter) {
+  const char *p=*cursor;
+  if(*p<'0'||*p>'9')return false;
+  uint64_t value=0;
+  do {
+    unsigned digit=(unsigned)(*p-'0');
+    if(value>(UINT64_MAX-digit)/10u)return false;
+    value=value*10u+digit;
+    p++;
+  } while(*p>='0'&&*p<='9');
+  if(delimiter?*p!=delimiter:*p!='\0')return false;
+  *out=value;
+  *cursor=delimiter?p+1:p;
+  return true;
+}
+
+static bool parse_instruction_reference(const char *text,
+    GRCORE_PollIdentity *identity) {
+  static const char prefix[]="grdbg:";
+  if(!text||strncmp(text,prefix,sizeof(prefix)-1)!=0)return false;
+  const char *cursor=text+sizeof(prefix)-1;
+  uint64_t first=0,second=0;
+  if(!parse_u64_part(&cursor,&first,':')||
+      !parse_u64_part(&cursor,&second,':')||first==0||first>UINT32_MAX)
+    return false;
+  identity->engine=(uint32_t)first;
+  identity->function=second;
+  return parse_u64_part(&cursor,&identity->offset,'\0');
+}
+
+static GRDBG_Result do_set_instruction_breakpoints(
+    GRDBG_Dap *dap,const GRDBG_Request *rq) {
+  const GTEXT_JSON_Value *list=arg(rq,"breakpoints");
+  if(list&&gtext_json_typeof(list)!=GTEXT_JSON_ARRAY)
+    return grdbg_response_error(dap,rq,"breakpoints must be an array");
+  size_t count=list?gtext_json_array_size(list):0;
+  if(count>dap->limits.max_breakpoints||
+      count>SIZE_MAX/sizeof(GRCORE_PollIdentity)||
+      count>SIZE_MAX/sizeof(uint64_t))
+    return grdbg_response_error(dap,rq,"too many instruction breakpoints");
+  GRCORE_PollIdentity *identities=count?
+      dap->allocator->malloc_fn(dap->allocator->ctx,
+          count*sizeof(*identities)):NULL;
+  uint64_t *ids=count?dap->allocator->malloc_fn(dap->allocator->ctx,
+      count*sizeof(*ids)):NULL;
+  GRCORE_PollIdentity *accepted=count?
+      dap->allocator->malloc_fn(dap->allocator->ctx,
+          count*sizeof(*accepted)):NULL;
+  uint64_t *accepted_ids=count?dap->allocator->malloc_fn(dap->allocator->ctx,
+      count*sizeof(*accepted_ids)):NULL;
+  size_t *accepted_indexes=count?dap->allocator->malloc_fn(dap->allocator->ctx,
+      count*sizeof(*accepted_indexes)):NULL;
+  GRCORE_InstructionValidity *validation=count?
+      dap->allocator->calloc_fn(dap->allocator->ctx,count,
+          sizeof(*validation)):NULL;
+  char **references=count?dap->allocator->calloc_fn(dap->allocator->ctx,
+      count,sizeof(*references)):NULL;
+  if(count&&(!identities||!ids||!accepted||!accepted_ids||
+      !accepted_indexes||!validation||!references)){
+    dap->allocator->free_fn(dap->allocator->ctx,identities);
+    dap->allocator->free_fn(dap->allocator->ctx,ids);
+    dap->allocator->free_fn(dap->allocator->ctx,accepted);
+    dap->allocator->free_fn(dap->allocator->ctx,accepted_ids);
+    dap->allocator->free_fn(dap->allocator->ctx,accepted_indexes);
+  dap->allocator->free_fn(dap->allocator->ctx,validation);
+    dap->allocator->free_fn(dap->allocator->ctx,references);
+    return GRDBG_ERR_OOM;
+  }
+  const char *problem=NULL;
+  bool oom=false;
+  for(size_t i=0;i<count&&!problem;i++){
+    const GTEXT_JSON_Value *item=gtext_json_array_get(list,i);
+    const GTEXT_JSON_Value *reference=item?
+        gtext_json_object_get(item,"instructionReference",20):NULL;
+    bool bad=false,alloc_failed=false;
+    references[i]=arg_string(dap,reference,&bad,&alloc_failed);
+    if(alloc_failed){oom=true;break;}
+    if(bad||!references[i]||
+        !parse_instruction_reference(references[i],&identities[i])){
+      problem="instructionReference must include grdbg engine, function and offset";
+      break;
+    }
+    int64_t relative=0;
+    const GTEXT_JSON_Value *offset=item?
+        gtext_json_object_get(item,"offset",6):NULL;
+    if(offset&&gtext_json_get_i64(offset,&relative)!=GTEXT_JSON_OK){
+      problem="instruction breakpoint offset must be an integer";
+      break;
+    }
+    if(relative<0){
+      uint64_t magnitude=(uint64_t)(-(relative+1))+1u;
+      if(magnitude>identities[i].offset){
+        problem="instruction breakpoint offset is out of range";
+        break;
+      }
+      identities[i].offset-=magnitude;
+    }else if((uint64_t)relative>UINT64_MAX-identities[i].offset){
+      problem="instruction breakpoint offset is out of range";
+      break;
+    }else identities[i].offset+=(uint64_t)relative;
+    const GTEXT_JSON_Value *condition=item?
+        gtext_json_object_get(item,"condition",9):NULL;
+    if(condition){
+      const char *text=NULL;size_t length=0;
+      if(gtext_json_get_string(condition,&text,&length)!=GTEXT_JSON_OK||length){
+        problem="instruction breakpoint conditions are not supported";
+        break;
+      }
+    }
+    const GTEXT_JSON_Value *hit_condition=item?
+        gtext_json_object_get(item,"hitCondition",12):NULL;
+    if(hit_condition){
+      problem="instruction breakpoint hit conditions are not supported";
+      break;
+    }
+  }
+  if(oom){
+    for(size_t i=0;i<count;i++)free_string(dap,references?references[i]:NULL);
+    dap->allocator->free_fn(dap->allocator->ctx,identities);
+    dap->allocator->free_fn(dap->allocator->ctx,ids);
+    dap->allocator->free_fn(dap->allocator->ctx,accepted);
+    dap->allocator->free_fn(dap->allocator->ctx,accepted_ids);
+    dap->allocator->free_fn(dap->allocator->ctx,accepted_indexes);
+    dap->allocator->free_fn(dap->allocator->ctx,validation);
+    dap->allocator->free_fn(dap->allocator->ctx,references);
+    return GRDBG_ERR_OOM;
+  }
+  size_t accepted_count=0;
+  if(!problem){
+    const GRCORE_Context *context=grdbg_debugger_context(dap->debugger);
+    for(size_t i=0;i<count;i++){
+      validation[i]=grcore_engine_check_instruction_for(context,
+          identities[i].engine,identities[i].function,identities[i].offset);
+      if(validation[i]!=GRCORE_INSTRUCTION_INVALID){
+        accepted[accepted_count]=identities[i];
+        accepted_indexes[accepted_count]=i;
+        accepted_count++;
+      }
+    }
+    GRDBG_Result set=grdbg_debugger_set_instruction_breakpoints(
+        dap->debugger,"<instructions>",accepted,accepted_count,accepted_ids);
+    if(set==GRDBG_ERR_OOM)oom=true;
+    else if(set!=GRDBG_OK)problem="the instruction breakpoints could not be set";
+    else for(size_t i=0;i<accepted_count;i++)
+      ids[accepted_indexes[i]]=accepted_ids[i];
+  }
+  if(oom){
+    for(size_t i=0;i<count;i++)free_string(dap,references[i]);
+    dap->allocator->free_fn(dap->allocator->ctx,identities);
+    dap->allocator->free_fn(dap->allocator->ctx,ids);
+    dap->allocator->free_fn(dap->allocator->ctx,accepted);
+    dap->allocator->free_fn(dap->allocator->ctx,accepted_ids);
+    dap->allocator->free_fn(dap->allocator->ctx,accepted_indexes);
+    dap->allocator->free_fn(dap->allocator->ctx,validation);
+    dap->allocator->free_fn(dap->allocator->ctx,references);
+    return GRDBG_ERR_OOM;
+  }
+  GRDBG_Result result;
+  if(problem)result=grdbg_response_error(dap,rq,problem);
+  else {
+    GRDBG_Out out;
+    result=grdbg_response_begin(dap,rq,true,&out);
+    if(result==GRDBG_OK){
+      grdbg_out_key(&out,"breakpoints");grdbg_out_arr_begin(&out);
+      for(size_t i=0;i<count;i++){
+        grdbg_out_obj_begin(&out);
+        if(validation[i]!=GRCORE_INSTRUCTION_INVALID){
+          grdbg_out_key(&out,"id");grdbg_out_int(&out,(int64_t)ids[i]);
+        }
+        grdbg_out_key(&out,"verified");
+        grdbg_out_bool(&out,validation[i]==GRCORE_INSTRUCTION_VALID);
+        if(validation[i]!=GRCORE_INSTRUCTION_VALID){
+          grdbg_out_key(&out,"message");
+          grdbg_out_string(&out,validation[i]==GRCORE_INSTRUCTION_INVALID?
+              "instruction identity is not executable":
+              "engine cannot verify this instruction identity");
+        }
+        char canonical[64];
+        snprintf(canonical,sizeof(canonical),"grdbg:%u:%" PRIu64 ":%" PRIu64,
+            identities[i].engine,identities[i].function,identities[i].offset);
+        grdbg_out_key(&out,"instructionReference");
+        grdbg_out_string(&out,canonical);
+        grdbg_out_obj_end(&out);
+      }
+      grdbg_out_arr_end(&out);
+      result=grdbg_response_end(dap,rq,&out);
+    }
+  }
+  for(size_t i=0;i<count;i++)free_string(dap,references[i]);
+  dap->allocator->free_fn(dap->allocator->ctx,identities);
+  dap->allocator->free_fn(dap->allocator->ctx,ids);
+  dap->allocator->free_fn(dap->allocator->ctx,accepted);
+  dap->allocator->free_fn(dap->allocator->ctx,accepted_ids);
+  dap->allocator->free_fn(dap->allocator->ctx,accepted_indexes);
+    dap->allocator->free_fn(dap->allocator->ctx,validation);
+  dap->allocator->free_fn(dap->allocator->ctx,references);
+  return result;
+}
+
 static GRDBG_Result do_set_exception_breakpoints(
     GRDBG_Dap * dap, const GRDBG_Request * rq) {
   return grdbg_response_ok(dap, rq);
@@ -415,22 +621,36 @@ static GRDBG_Result do_stack_trace(GRDBG_Dap * dap, const GRDBG_Request * rq) {
       out.failed = true;
       break;
     }
+    GRDBG_FrameIdentity identity=GRDBG_FRAME_IDENTITY_INIT;
+    if(grdbg_debugger_frame_identity(dap->debugger,i,&identity)!=GRDBG_OK){
+      out.problem="a frame identity could not be read";out.failed=true;break;
+    }
     grdbg_out_obj_begin(&out);
     grdbg_out_key(&out, "id");
     grdbg_out_int(&out, (int64_t)(dap->frame_base + i + 1));
     grdbg_out_key(&out, "name");
-    grdbg_out_string(&out, frame.name);
+    grdbg_out_string(&out, identity.function_name != NULL ?
+        identity.function_name : frame.name);
+    char instruction_reference[80];
+    snprintf(instruction_reference,sizeof(instruction_reference),
+        "grdbg:%u:%" PRIu64 ":%" PRIu64,identity.engine,
+        identity.function,identity.offset);
+    grdbg_out_key(&out,"instructionPointerReference");
+    grdbg_out_string(&out,instruction_reference);
     if (frame.file != NULL) {
       grdbg_out_key(&out, "source");
       grdbg_out_obj_begin(&out);
       grdbg_out_key(&out, "name");
       grdbg_out_string(&out, frame.file);
-      grdbg_out_key(&out, "path");
-      grdbg_out_string(&out, frame.file);
+      if (frame.line > 0) {
+        grdbg_out_key(&out, "path");
+        grdbg_out_string(&out, frame.file);
+      }
       grdbg_out_obj_end(&out);
     }
     grdbg_out_key(&out, "line");
-    grdbg_out_int(&out, frame.file != NULL ? to_client_line(dap, frame.line) : 0);
+    grdbg_out_int(&out, frame.file != NULL && frame.line > 0 ?
+        to_client_line(dap, frame.line) : 0);
     grdbg_out_key(&out, "column");
     grdbg_out_int(&out, client_column(dap));
     grdbg_out_obj_end(&out);
@@ -464,6 +684,12 @@ static GRDBG_Result do_scopes(GRDBG_Dap * dap, const GRDBG_Request * rq) {
   if (grdbg_debugger_scope_count(dap->debugger, frame, &count) != GRDBG_OK) {
     return grdbg_response_error(dap, rq, "the frame could not be read");
   }
+  size_t memories=0;
+  if(grdbg_debugger_memory_count(dap->debugger,frame,&memories)!=GRDBG_OK)
+    return grdbg_response_error(dap,rq,"the frame memory could not be read");
+  if(memories>SIZE_MAX-count)
+    return grdbg_response_error(dap,rq,"too many scopes");
+  size_t total_scopes=count+(memories?1u:0u);
   GRDBG_Out out;
   r = grdbg_response_begin(dap, rq, true, &out);
   if (r != GRDBG_OK) {
@@ -471,12 +697,12 @@ static GRDBG_Result do_scopes(GRDBG_Dap * dap, const GRDBG_Request * rq) {
   }
   grdbg_out_key(&out, "scopes");
   grdbg_out_arr_begin(&out);
-  for (size_t i = 0; i < count; i++) {
-    GRDBG_Scope scope;
-    if (grdbg_debugger_scope(dap->debugger, frame, i, &scope) != GRDBG_OK) {
-      out.problem = "a scope could not be read";
-      out.failed = true;
-      break;
+  for (size_t i = 0; i < total_scopes; i++) {
+    GRDBG_Scope scope={0};
+    bool memory_scope=memories&&i==count;
+    if (!memory_scope&&grdbg_debugger_scope(dap->debugger, frame, i,
+          &scope) != GRDBG_OK) {
+      out.problem = "a scope could not be read";out.failed = true;break;
     }
     size_t ref = ref_for(dap, frame, i);
     if (ref == 0) {
@@ -486,16 +712,16 @@ static GRDBG_Result do_scopes(GRDBG_Dap * dap, const GRDBG_Request * rq) {
     }
     grdbg_out_obj_begin(&out);
     grdbg_out_key(&out, "name");
-    grdbg_out_string(&out, scope.name[0] != '\0' ? scope.name
-                                                  : default_scope_name(scope.kind));
-    if (scope.kind == GRDBG_SCOPE_LOCAL) {
+    grdbg_out_string(&out,memory_scope?"Linear memories":
+        (scope.name[0] != '\0' ? scope.name:default_scope_name(scope.kind)));
+    if (!memory_scope&&scope.kind == GRDBG_SCOPE_LOCAL) {
       grdbg_out_key(&out, "presentationHint");
       grdbg_out_string(&out, "locals");
     }
     grdbg_out_key(&out, "variablesReference");
     grdbg_out_int(&out, (int64_t)ref);
     grdbg_out_key(&out, "namedVariables");
-    grdbg_out_int(&out, (int64_t)scope.variable_count);
+    grdbg_out_int(&out, (int64_t)(memory_scope?memories:scope.variable_count));
     grdbg_out_key(&out, "expensive");
     grdbg_out_bool(&out, false);
     grdbg_out_obj_end(&out);
@@ -525,6 +751,44 @@ static GRDBG_Result do_variables(GRDBG_Dap * dap, const GRDBG_Request * rq) {
     return grdbg_response_error(dap, rq, "start and count must be integers of at least zero");
   }
   GRDBG_Ref entry = dap->refs[ref - 1];
+  size_t ordinary_scopes=0;
+  if(grdbg_debugger_scope_count(dap->debugger,entry.frame,&ordinary_scopes)!=GRDBG_OK)
+    return grdbg_response_error(dap,rq,"the scope could not be read");
+  if(entry.scope==ordinary_scopes){
+    size_t memories=0;
+    if(grdbg_debugger_memory_count(dap->debugger,entry.frame,&memories)!=GRDBG_OK||
+        memories==0)return grdbg_response_error(dap,rq,"the memory scope is stale");
+    size_t first=(uint64_t)start>memories?memories:(size_t)start;
+    size_t last=memories;
+    if(count>0&&(uint64_t)count<last-first)last=first+(size_t)count;
+    if(last-first>dap->limits.max_variables)last=first+dap->limits.max_variables;
+    GRDBG_Out out;
+    GRDBG_Result r=grdbg_response_begin(dap,rq,true,&out);
+    if(r!=GRDBG_OK)return r;
+    grdbg_out_key(&out,"variables");grdbg_out_arr_begin(&out);
+    for(size_t i=first;i<last;i++){
+      GRDBG_Memory memory;
+      if(grdbg_debugger_memory(dap->debugger,entry.frame,i,&memory)!=GRDBG_OK){
+        out.problem="a memory range could not be read";out.failed=true;break;
+      }
+      grdbg_out_obj_begin(&out);
+      grdbg_out_key(&out,"name");grdbg_out_string(&out,memory.name);
+      char value[64];
+      snprintf(value,sizeof(value),"%" PRIu64 " bytes",memory.size_bytes);
+      grdbg_out_key(&out,"value");grdbg_out_string(&out,value);
+      grdbg_out_key(&out,"type");grdbg_out_string(&out,"WebAssembly memory");
+      grdbg_out_key(&out,"variablesReference");grdbg_out_int(&out,0);
+      char memory_reference[80];
+      snprintf(memory_reference,sizeof(memory_reference),"grdbg-memory:%" PRIu64 ":%zu",
+          dap->frame_base+entry.frame+1u,i);
+      grdbg_out_key(&out,"memoryReference");grdbg_out_string(&out,memory_reference);
+      grdbg_out_obj_end(&out);
+    }
+    grdbg_out_arr_end(&out);
+    return grdbg_response_end(dap,rq,&out);
+  }
+  if(entry.scope>ordinary_scopes)
+    return grdbg_response_error(dap,rq,"unknown variablesReference");
   GRDBG_Scope scope;
   if (grdbg_debugger_scope(dap->debugger, entry.frame, entry.scope, &scope) != GRDBG_OK) {
     return grdbg_response_error(dap, rq, "the scope could not be read");
@@ -565,6 +829,137 @@ static GRDBG_Result do_variables(GRDBG_Dap * dap, const GRDBG_Request * rq) {
   }
   grdbg_out_arr_end(&out);
   return grdbg_response_end(dap, rq, &out);
+}
+
+static GRDBG_Result do_read_memory(GRDBG_Dap*dap,const GRDBG_Request*rq) {
+  static const char prefix[]="grdbg-memory:";
+  bool bad=false,oom=false;
+  char *reference=arg_string(dap,arg(rq,"memoryReference"),&bad,&oom);
+  if(oom)return GRDBG_ERR_OOM;
+  if(bad||!reference||strncmp(reference,prefix,sizeof(prefix)-1)!=0){
+    free_string(dap,reference);
+    return grdbg_response_error(dap,rq,"memoryReference is invalid or stale");
+  }
+  const char *cursor=reference+sizeof(prefix)-1;
+  uint64_t frame_id=0,memory_index=0;
+  if(!parse_u64_part(&cursor,&frame_id,':')||
+      !parse_u64_part(&cursor,&memory_index,'\0')){
+    free_string(dap,reference);
+    return grdbg_response_error(dap,rq,"memoryReference is invalid or stale");
+  }
+  size_t total=0,available=0;
+  GRDBG_Result state=grdbg_debugger_frames(dap->debugger,&total,&available);
+  if(state!=GRDBG_OK){free_string(dap,reference);return refuse_unless_stopped(dap,rq,state);}
+  sync_ids(dap,available);
+  if(frame_id<=dap->frame_base||frame_id-dap->frame_base>available){
+    free_string(dap,reference);
+    return grdbg_response_error(dap,rq,"memoryReference is invalid or stale");
+  }
+  size_t frame=(size_t)(frame_id-dap->frame_base-1u);
+  size_t memory_count=0;
+  GRDBG_Memory info;
+  if(grdbg_debugger_memory_count(dap->debugger,frame,&memory_count)!=GRDBG_OK||
+      memory_index>=memory_count||
+      grdbg_debugger_memory(dap->debugger,frame,(size_t)memory_index,&info)!=GRDBG_OK){
+    free_string(dap,reference);
+    return grdbg_response_error(dap,rq,"memoryReference is invalid or stale");
+  }
+  int64_t requested_offset=0,requested_count=0;
+  int offset_status=arg_int(rq,"offset",&requested_offset);
+  if((offset_status!=0&&offset_status!=1)||
+      arg_int(rq,"count",&requested_count)!=1||requested_count<0||
+      (uint64_t)requested_count>dap->limits.max_message_bytes){
+    free_string(dap,reference);
+    return grdbg_response_error(dap,rq,
+        "offset must be an integer when provided; count must be a nonnegative integer within the read limit");
+  }
+  bool allow_partial=false;
+  if(arg_bool(rq,"allowPartial",&allow_partial)==-1){
+    free_string(dap,reference);
+    return grdbg_response_error(dap,rq,"allowPartial must be a boolean");
+  }
+  /* Every issued reference names the start of its WebAssembly memory, so a
+   * negative DAP-relative offset points before that memory's first byte. */
+  if(requested_offset<0){
+    free_string(dap,reference);
+    return grdbg_response_error(dap,rq,"memory read starts outside the memory");
+  }
+  uint64_t offset=(uint64_t)requested_offset;
+  if(offset>info.size_bytes){
+    free_string(dap,reference);
+    return grdbg_response_error(dap,rq,"memory read starts outside the memory");
+  }
+  uint64_t remaining=info.size_bytes-offset;
+  size_t requested=(uint64_t)requested_count>remaining?
+      (size_t)remaining:(size_t)requested_count;
+  /* Base64 expands by 4/3 and the DAP response adds a fixed JSON envelope,
+   * address and framing fields. Reserve 256 bytes for that envelope so the
+   * encoded response body stays within the configured message cap. */
+  size_t output_limit=dap->limits.max_message_bytes>256u?
+      ((dap->limits.max_message_bytes-256u)/4u)*3u:0u;
+  if(requested>output_limit){
+    free_string(dap,reference);
+    return grdbg_response_error(dap,rq,
+        "memory read exceeds the encoded response limit");
+  }
+  size_t read_count=requested;
+  if(read_count!=(size_t)requested_count&&!allow_partial){
+    free_string(dap,reference);
+    return grdbg_response_error(dap,rq,"memory read extends beyond the memory");
+  }
+  if(read_count>SIZE_MAX-2u||((read_count+2u)/3u)>SIZE_MAX/4u){
+    free_string(dap,reference);
+    return grdbg_response_error(dap,rq,"memory read is too large");
+  }
+  size_t encoded_length=4u*((read_count+2u)/3u);
+  uint8_t *bytes=read_count?dap->allocator->malloc_fn(dap->allocator->ctx,
+      read_count):NULL;
+  char *encoded=dap->allocator->malloc_fn(dap->allocator->ctx,
+      encoded_length+1u);
+  if((read_count&&!bytes)||!encoded){
+    dap->allocator->free_fn(dap->allocator->ctx,bytes);
+    dap->allocator->free_fn(dap->allocator->ctx,encoded);
+    free_string(dap,reference);
+    return GRDBG_ERR_OOM;
+  }
+  GRDBG_Result result=grdbg_debugger_read_memory(dap->debugger,frame,
+      (size_t)memory_index,offset,bytes,read_count);
+  if(result!=GRDBG_OK){
+    dap->allocator->free_fn(dap->allocator->ctx,bytes);
+    dap->allocator->free_fn(dap->allocator->ctx,encoded);
+    free_string(dap,reference);
+    return grdbg_response_error(dap,rq,"memory could not be read");
+  }
+  static const char alphabet[]="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  size_t out=0;
+  for(size_t i=0;i<read_count;i+=3){
+    uint32_t chunk=(uint32_t)bytes[i]<<16;
+    size_t remain=read_count-i;
+    if(remain>1)chunk|=(uint32_t)bytes[i+1]<<8;
+    if(remain>2)chunk|=bytes[i+2];
+    encoded[out++]=alphabet[(chunk>>18)&63u];
+    encoded[out++]=alphabet[(chunk>>12)&63u];
+    encoded[out++]=remain>1?alphabet[(chunk>>6)&63u]:'=';
+    encoded[out++]=remain>2?alphabet[chunk&63u]:'=';
+  }
+  encoded[out]='\0';
+  dap->allocator->free_fn(dap->allocator->ctx,bytes);
+  free_string(dap,reference);
+  GRDBG_Out response;
+  result=grdbg_response_begin(dap,rq,true,&response);
+  if(result==GRDBG_OK){
+    char address[32];
+    snprintf(address,sizeof(address),"0x%" PRIx64,offset);
+    grdbg_out_key(&response,"address");grdbg_out_string(&response,address);
+    grdbg_out_key(&response,"data");grdbg_out_string(&response,encoded);
+    if(read_count!=(size_t)requested_count){
+      grdbg_out_key(&response,"unreadableBytes");
+      grdbg_out_int(&response,requested_count-(int64_t)read_count);
+    }
+    result=grdbg_response_end(dap,rq,&response);
+  }
+  dap->allocator->free_fn(dap->allocator->ctx,encoded);
+  return result;
 }
 
 static GRDBG_Result do_evaluate(GRDBG_Dap * dap, const GRDBG_Request * rq) {
@@ -648,16 +1043,33 @@ static GRDBG_Result do_step(
   return grdbg_response_ok(dap, rq);
 }
 
+static GRDBG_Result do_granular_step(GRDBG_Dap *dap,
+    const GRDBG_Request *rq,GRDBG_StepKind ordinary) {
+  const GTEXT_JSON_Value *value=arg(rq,"granularity");
+  if(!value)return do_step(dap,rq,ordinary);
+  const char *text=NULL;size_t length=0;
+  if(gtext_json_get_string(value,&text,&length)!=GTEXT_JSON_OK)
+    return grdbg_response_error(dap,rq,"granularity must be a string");
+  if(length==11&&!memcmp(text,"instruction",11))
+    return do_step(dap,rq,ordinary==GRDBG_STEP_OVER?
+        GRDBG_STEP_OVER_INSTRUCTION:
+        ordinary==GRDBG_STEP_IN?GRDBG_STEP_INSTRUCTION:GRDBG_STEP_OUT);
+  if((length==9&&!memcmp(text,"statement",9))||
+      (length==4&&!memcmp(text,"line",4)))
+    return do_step(dap,rq,ordinary);
+  return grdbg_response_error(dap,rq,"granularity must be statement, line, or instruction");
+}
+
 static GRDBG_Result do_next(GRDBG_Dap * dap, const GRDBG_Request * rq) {
-  return do_step(dap, rq, GRDBG_STEP_OVER);
+  return do_granular_step(dap,rq,GRDBG_STEP_OVER);
 }
 
 static GRDBG_Result do_step_in(GRDBG_Dap * dap, const GRDBG_Request * rq) {
-  return do_step(dap, rq, GRDBG_STEP_IN);
+  return do_granular_step(dap,rq,GRDBG_STEP_IN);
 }
 
 static GRDBG_Result do_step_out(GRDBG_Dap * dap, const GRDBG_Request * rq) {
-  return do_step(dap, rq, GRDBG_STEP_OUT);
+  return do_granular_step(dap, rq, GRDBG_STEP_OUT);
 }
 
 static GRDBG_Result do_pause(GRDBG_Dap * dap, const GRDBG_Request * rq) {
@@ -707,12 +1119,14 @@ static const struct {
     {"launch", do_accept},
     {"attach", do_accept},
     {"setBreakpoints", do_set_breakpoints},
+    {"setInstructionBreakpoints", do_set_instruction_breakpoints},
     {"setExceptionBreakpoints", do_set_exception_breakpoints},
     {"configurationDone", do_configuration_done},
     {"threads", do_threads},
     {"stackTrace", do_stack_trace},
     {"scopes", do_scopes},
     {"variables", do_variables},
+    {"readMemory", do_read_memory},
     {"evaluate", do_evaluate},
     {"continue", do_continue},
     {"next", do_next},
