@@ -19,6 +19,8 @@
 
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -33,6 +35,8 @@ struct TrackingAllocator {
   long fail_at = 0;    // 0: never fail
   bool sticky = false; // with fail_at: fail every call from the Nth on
   long live = 0;       // successful allocations not yet freed
+  bool poison = false; // overwrite each block as it is freed, so a read of it is seen
+  std::map<void *, size_t> sizes;  // block sizes, kept while `poison` is set
 
   TrackingAllocator(const TrackingAllocator &) = delete;
   TrackingAllocator & operator=(const TrackingAllocator &) = delete;
@@ -46,6 +50,9 @@ struct TrackingAllocator {
       void * p = std::malloc(n ? n : 1);
       if (p != nullptr) {
         t->live++;
+        if (t->poison) {
+          t->sizes[p] = n;
+        }
       }
       return p;
     };
@@ -57,6 +64,9 @@ struct TrackingAllocator {
       void * p = std::calloc(n ? n : 1, m ? m : 1);
       if (p != nullptr) {
         t->live++;
+        if (t->poison) {
+          t->sizes[p] = n * m;
+        }
       }
       return p;
     };
@@ -65,15 +75,27 @@ struct TrackingAllocator {
       if (t->fails()) {
         return nullptr;
       }
+      if (t->poison && p != nullptr) {
+        t->sizes.erase(p);
+      }
       void * q = std::realloc(p, n ? n : 1);
       if (p == nullptr && q != nullptr) {
         t->live++;
       }
+      if (t->poison && q != nullptr) {
+        t->sizes[q] = n;
+      }
       return q;
     };
     vtable.free_fn = [](void * c, void * p) {
+      auto * t = static_cast<TrackingAllocator *>(c);
       if (p != nullptr) {
-        static_cast<TrackingAllocator *>(c)->live--;
+        t->live--;
+        auto size = t->sizes.find(p);
+        if (size != t->sizes.end()) {
+          std::memset(p, 0xDD, size->second);
+          t->sizes.erase(size);
+        }
       }
       std::free(p);
     };
@@ -98,7 +120,8 @@ struct ToyWorld {
   GRDBG_Debugger * dbg = nullptr;
   std::unique_ptr<observer::Observer> trace;
 
-  explicit ToyWorld(toy::Program program, uint64_t fuel = GRCORE_UNLIMITED) {
+  explicit ToyWorld(toy::Program program, uint64_t fuel = GRCORE_UNLIMITED,
+      const GRCORE_EngineDescriptor * descriptor = &toy::kDescriptor) {
     program.finalize();
     toy.program = std::move(program);
     GRCORE_Options * o;
@@ -108,7 +131,7 @@ struct ToyWorld {
     EXPECT_EQ(grcore_context_create(group, o, &ctx), GRCORE_OK);
     grcore_options_destroy(o);
     EXPECT_EQ(grcore_context_register(ctx, &toy::kToyKey, &toy), GRCORE_OK);
-    EXPECT_EQ(grcore_engine_register(ctx, &toy::kDescriptor, &toy.engine), GRCORE_OK);
+    EXPECT_EQ(grcore_engine_register(ctx, descriptor, &toy.engine), GRCORE_OK);
   }
   ToyWorld(const ToyWorld &) = delete;
   ToyWorld & operator=(const ToyWorld &) = delete;

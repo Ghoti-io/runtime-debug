@@ -101,7 +101,9 @@ struct GRDBG_Debugger {
   size_t frame_count;         ///< Recorded.
   size_t frame_capacity;
   size_t frame_total;         ///< On the stack.
-  GRDBG_Chunk * chunks;
+  GRDBG_Chunk * chunks;       ///< The stop's strings, which a request gives back.
+  GRDBG_Chunk * name_chunks;  ///< The snapshot's own strings: they live as long
+                              ///< as the snapshot, which requests do not release.
 };
 
 /** @brief The allocator the debugger draws on, for the adapter that shares it. */
@@ -168,6 +170,11 @@ void grdbg_arena_release(GRDBG_Debugger * debugger, GRDBG_ArenaMark mark);
 
 /** @brief Copies `length` bytes and a terminator into the stop's arena. */
 char * grdbg_arena_string(
+    GRDBG_Debugger * debugger, const char * text, size_t length);
+
+/** @brief Copies `length` bytes and a terminator into storage that lasts as long
+ *   as the snapshot does, which ::grdbg_arena_release leaves alone. */
+char * grdbg_snapshot_string(
     GRDBG_Debugger * debugger, const char * text, size_t length);
 
 #endif /* GHOTI_IO_GRDBG_SRC_MODEL_MODEL_INTERNAL_H */

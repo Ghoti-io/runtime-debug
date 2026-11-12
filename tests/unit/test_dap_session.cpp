@@ -400,4 +400,48 @@ TEST(DapSession, ABrokenTransportEndsTheSessionAndTheDebuggedProgramRunsFree) {
   EXPECT_EQ(served.output, unattended_output());
 }
 
+TEST(DapSession, FunctionNamesAreStillThereWhenALaterRequestOfTheSameStopAsksForThem) {
+  // Two stackTrace requests in one stop is what a client paging a stack sends.
+  // The first builds the snapshot inside its own request, and what a request
+  // took is given back when it ends: the names of the frames must not be among
+  // it. The debugger's allocator overwrites what it frees, so a name read after
+  // its release reads garbage, with or without a memory checker.
+  ToyWorld w(session_program(), GRCORE_UNLIMITED, &toy::kNamedDescriptor);
+  w.debug_allocator.poison = true;
+  ASSERT_EQ(w.attach(), GRDBG_OK);
+  dap::Script script;
+  script.request("stackTrace", R"({"threadId":1})").request("stackTrace", R"({"threadId":1})").request("continue");
+  GRDBG_Transport * memory;
+  ASSERT_EQ(grdbg_transport_create_memory(script.bytes().data(), script.bytes().size(), nullptr, &memory), GRDBG_OK);
+  GRDBG_Dap * session;
+  ASSERT_EQ(grdbg_dap_create(w.dbg, memory, nullptr, &session), GRDBG_OK);
+  int line = 11;
+  uint64_t id;
+  ASSERT_EQ(grdbg_debugger_set_breakpoints(w.dbg, "a.toy", &line, 1, &id), GRDBG_OK);
+  w.run_to_pause();
+  EXPECT_EQ(grdbg_dap_notify_stopped(session), GRDBG_OK);
+  GRDBG_ServeResult r;
+  EXPECT_EQ(grdbg_dap_serve(session, &r), GRDBG_OK);
+  EXPECT_EQ(r, GRDBG_SERVE_RESUME);
+  w.resume_to_end();
+  const uint8_t * out;
+  size_t length;
+  ASSERT_EQ(grdbg_transport_memory_output(memory, &out, &length), GRDBG_OK);
+  std::vector<dap::Msg> all = dap::messages(std::string(reinterpret_cast<const char *>(out), length));
+  std::vector<const dap::Msg *> traces;
+  for (const dap::Msg & m : all) {
+    if (m.is_response() && m.command() == "stackTrace") {
+      traces.push_back(&m);
+    }
+  }
+  ASSERT_EQ(traces.size(), 2u);
+  for (const dap::Msg * trace : traces) {
+    ASSERT_TRUE(trace->success()) << trace->text();
+    EXPECT_EQ(trace->str("body.stackFrames.0.name"), "f") << trace->text();
+    EXPECT_EQ(trace->str("body.stackFrames.1.name"), "main") << trace->text();
+  }
+  grdbg_dap_destroy(session);
+  grdbg_transport_destroy(memory);
+}
+
 GRDBG_TEST_MAIN()

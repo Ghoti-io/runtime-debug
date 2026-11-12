@@ -47,7 +47,7 @@
 
 void grdbg_invalidate(GRDBG_Debugger * d) {
   d->generation++;
-  if (!d->have_snapshot && d->chunks == NULL) {
+  if (!d->have_snapshot && d->chunks == NULL && d->name_chunks == NULL) {
     return;
   }
   d->have_snapshot = false;
@@ -57,6 +57,11 @@ void grdbg_invalidate(GRDBG_Debugger * d) {
     GRDBG_Chunk * next = d->chunks->next;
     grdbg_free(d, d->chunks);
     d->chunks = next;
+  }
+  while (d->name_chunks != NULL) {
+    GRDBG_Chunk * next = d->name_chunks->next;
+    grdbg_free(d, d->name_chunks);
+    d->name_chunks = next;
   }
 }
 
@@ -89,9 +94,10 @@ void grdbg_arena_release(GRDBG_Debugger * d, GRDBG_ArenaMark mark) {
   }
 }
 
-static void * arena_alloc(GRDBG_Debugger * d, size_t size) {
+static void * arena_alloc(
+    GRDBG_Debugger * d, GRDBG_Chunk ** head, size_t size) {
   size = (size + 7u) & ~(size_t)7u;
-  GRDBG_Chunk * chunk = d->chunks;
+  GRDBG_Chunk * chunk = *head;
   if (chunk == NULL || chunk->capacity - chunk->used < size) {
     size_t capacity = size > CHUNK_MIN ? size : CHUNK_MIN;
     chunk = grdbg_alloc(d, sizeof *chunk + capacity);
@@ -100,17 +106,17 @@ static void * arena_alloc(GRDBG_Debugger * d, size_t size) {
     }
     chunk->capacity = capacity;
     chunk->used = 0;
-    chunk->next = d->chunks;
-    d->chunks = chunk;
+    chunk->next = *head;
+    *head = chunk;
   }
   void * p = (char *)(chunk + 1) + chunk->used;
   chunk->used += size;
   return p;
 }
 
-char * grdbg_arena_string(
-    GRDBG_Debugger * d, const char * text, size_t length) {
-  char * copy = arena_alloc(d, length + 1);
+static char * arena_string(GRDBG_Debugger * d, GRDBG_Chunk ** head,
+    const char * text, size_t length) {
+  char * copy = arena_alloc(d, head, length + 1);
   if (copy != NULL) {
     if (length > 0) {
       memcpy(copy, text, length);
@@ -118,6 +124,16 @@ char * grdbg_arena_string(
     copy[length] = '\0';
   }
   return copy;
+}
+
+char * grdbg_arena_string(
+    GRDBG_Debugger * d, const char * text, size_t length) {
+  return arena_string(d, &d->chunks, text, length);
+}
+
+char * grdbg_snapshot_string(
+    GRDBG_Debugger * d, const char * text, size_t length) {
+  return arena_string(d, &d->name_chunks, text, length);
 }
 
 GRDBG_Result grdbg_snapshot_ensure(GRDBG_Debugger * d) {
@@ -163,7 +179,7 @@ GRDBG_Result grdbg_snapshot_ensure(GRDBG_Debugger * d) {
       snprintf(slot->name, sizeof slot->name, "frame %zu", d->frame_total + 1);
       const char * function_name=grcore_frame_function_name(&frame);
       slot->function_name=function_name!=NULL?
-          grdbg_arena_string(d,function_name,strlen(function_name)):NULL;
+          grdbg_snapshot_string(d,function_name,strlen(function_name)):NULL;
       if(function_name!=NULL&&slot->function_name==NULL){
         grdbg_invalidate(d);
         return GRDBG_ERR_OOM;

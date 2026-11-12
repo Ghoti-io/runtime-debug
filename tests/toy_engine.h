@@ -278,6 +278,24 @@ inline GRCORE_Result variable(const GRCORE_AbstractFrame * frame, size_t scope, 
 inline const GRCORE_EngineDescriptor kDescriptor = GRCORE_ENGINE_DESCRIPTOR_INIT("toy", slot_kind, locate, inspect,
     {scope_count, scope, variable}, {0, 0, 0}, nullptr, nullptr, nullptr, nullptr);
 
+/// Names a function by the program's own name for it, as an engine that
+/// has names does. The string is the program's and lives as long as it does.
+inline const char * function_name(const GRCORE_Context * context, GRCORE_EngineId, uint64_t function) {
+  Toy * t = of(context);
+  if (t == nullptr || function >= t->program.functions.size()) {
+    return nullptr;
+  }
+  return t->program.functions[function].name.c_str();
+}
+
+/// The toy descriptor with `function_name_scoped`: the frames a debugger
+/// shows are named by the engine and not by their position.
+inline const GRCORE_EngineDescriptor kNamedDescriptor = [] {
+  GRCORE_EngineDescriptor d = kDescriptor;
+  d.function_name_scoped = function_name;
+  return d;
+}();
+
 inline bool push_frame(Toy * t, GRCORE_Context * context, int function) {
   GRCORE_Stack * stack = grcore_context_stack(context);
   const Function & f = t->program.functions[static_cast<size_t>(function)];
