@@ -26,7 +26,7 @@
  *
  * The debugger has no options object. Its one piece of configuration is this
  * struct, because the Debug Adapter Protocol reader is a parser of untrusted
- * input and CONVENTIONS.md section 5 gives every parser a `Limits` with a
+ * input, and every parser in this family of libraries takes a `Limits` with a
  * `_default()` (AD-13): a cap is an input to a pure function of the bytes,
  * not a property of a long-lived attachment that will keep growing fields.
  */

@@ -3,9 +3,10 @@
 **Status:** In progress. Describes what exists: the debug model (breakpoints,
 stepping, the state of a stop), the Debug Adapter Protocol adapter with its
 framing, limits and fuzz harness, two transports, the gates and the benchmark
-harness, taken from the runtime stack's architecture spine (AD-2, AD-4, AD-5,
-AD-6, AD-13, AD-14, AD-15, AD-16, AD-18 to AD-21, AD-26). What is not here is
-listed at the end.
+harness, built to the runtime stack's architecture decisions (AD-2, AD-4, AD-5,
+AD-6, AD-13, AD-14, AD-15, AD-16, AD-18 to AD-21, AD-26), each of which is
+stated here where this library relies on it. What is not here is listed at the
+end.
 
 ## What this library is
 
@@ -44,7 +45,7 @@ what both need and neither's wire shape.
 
 ## The YIELD handler, and why not OBSERVE or a dedicated hook
 
-The debugger is a YIELD handler. YIELD is the phase the spine gives to the
+The debugger is a YIELD handler. YIELD is the phase reserved for the
 debugger, host callbacks and jobs (AD-5), and it is the only phase that may
 vote *after* DECIDE and ACT have run. That ordering is what a debugger needs: a
 fuel or time pause has already been decided and carried out when YIELD begins,
@@ -393,7 +394,7 @@ carries is 0. Object ids are `gc`'s stable ids (AD-12, AD-15), and the debugger
 does not use them yet: using them would need `runtime-heap`, which this library
 is forbidden to include (AD-2) until a descriptor says how to reach children
 without it. **Expression evaluation** has no side-effect-free default decided
-(the spine defers it to this library's design) and is not built. No `setVariable`,
+(left to this library's design) and is not built. No `setVariable`,
 no conditional or function or data breakpoints, no `source` request, no
 `restart`, no reverse execution.
 
@@ -468,8 +469,8 @@ and the debugger's cases. The first measurement, gcc 14 `-O2`, an Intel Core 7
 The unarmed poll is the detached poll. The armed poll is the core's slow path
 (the four phases) plus a frame walk through the engine's `locate`, which is why
 one breakpoint costs most of what a hundred do: the lines are compared before
-the strings. No numeric budget is asserted; the spine records budgets once a first
-measurement exists, and these are it.
+the strings. No numeric budget is asserted; budgets are set once a first measurement
+exists, and these are it.
 
 ## What is not here
 
