@@ -62,7 +62,8 @@ typedef struct GRDBG_Limits {
                             ///< included. Default 1024.
   size_t max_message_bytes; ///< The body of a message (`Content-Length`).
                             ///< Default 4 MiB.
-  size_t max_json_depth;    ///< Nesting depth of a message's JSON. Default 64.
+  size_t max_json_depth;    ///< Nesting depth of a message's JSON. Default 64;
+                            ///< a larger figure is held to 512.
   size_t max_breakpoints;   ///< Breakpoints held by one debugger. Default 1024.
   size_t max_frames;        ///< Frames a stop records and a `stackTrace`
                             ///< returns; the rest are counted. Default 1000.

@@ -416,6 +416,26 @@ TEST(NotARequest, ANestTooDeepForTheJsonLimitIsDroppedAndTheSessionContinues) {
   EXPECT_EQ(g.out().size(), 2u);
 }
 
+TEST(NotARequest, AJsonDepthALimitRaisedWithoutBoundIsStillHeldToTheCeiling) {
+  // The parser recurses a native frame per level, so a host that raises the
+  // depth to "whatever" must not hand a peer the stack. The limit is held to a
+  // ceiling: 400 levels are read and 600 are not.
+  GRDBG_Limits limits = {};
+  limits.max_json_depth = static_cast<size_t>(1) << 30;
+  auto request_nested = [](int levels) {
+    std::string deep(static_cast<size_t>(levels), '[');
+    deep.append(static_cast<size_t>(levels), ']');
+    return dap::frame(R"({"seq":1,"type":"request","command":"threads","arguments":{"a":)" + deep + "}}");
+  };
+  GRDBG_ServeResult r;
+  Fixture within(request_nested(400) + request(2, "disconnect"), 4096, basic_program(), &limits);
+  ASSERT_EQ(within.serve(&r), GRDBG_OK);
+  EXPECT_EQ(within.out().size(), 2u);  // the request and the disconnect were answered
+  Fixture beyond(request_nested(600) + request(2, "disconnect"), 4096, basic_program(), &limits);
+  ASSERT_EQ(beyond.serve(&r), GRDBG_OK);
+  EXPECT_EQ(beyond.out().size(), 1u);  // the nest drew nothing; disconnect was answered
+}
+
 TEST(NotARequest, AnEmbeddedNulOrNonStringCommandOrArgumentIsAnErrorNotAFault) {
   Fixture f(dap::frame(std::string(R"({"seq":1,"type":"request","command":"setBreakpoints","arguments":{"source":{"path":"a\u0000b"},"breakpoints":[{"line":1}]}})")) +
       dap::frame(R"({"seq":2,"type":"request","command":"setBreakpoints","arguments":{"source":{"path":5},"breakpoints":[{"line":1}]}})") +

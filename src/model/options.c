@@ -54,6 +54,7 @@ void grdbg_limits_default(GRDBG_Limits * limits) {
 #define GRDBG_HEADER_FLOOR 32u
 #define GRDBG_HEADER_CEILING (64u * 1024u)
 #define GRDBG_MESSAGE_CEILING (1u << 30)
+#define GRDBG_JSON_DEPTH_CEILING 512u
 
 static size_t clamp(size_t value, size_t low, size_t high) {
   return value < low ? low : value > high ? high : value;
@@ -76,6 +77,10 @@ void grdbg_limits_resolve(const GRDBG_Limits * in, GRDBG_Limits * out) {
   if (in->max_json_depth != 0) {
     out->max_json_depth = in->max_json_depth;
   }
+  /* The JSON parser recurses, one native frame per level of nesting, so a depth
+   * a host asks for is held to what the stack can take and not to a figure a
+   * peer could use to overflow it. */
+  out->max_json_depth = clamp(out->max_json_depth, 1, GRDBG_JSON_DEPTH_CEILING);
   if (in->max_breakpoints != 0) {
     out->max_breakpoints = in->max_breakpoints;
   }
