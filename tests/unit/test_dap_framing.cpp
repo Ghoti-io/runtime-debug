@@ -348,18 +348,23 @@ TEST(NotARequest, ACommandWithoutASeqOrATypeIsStillARequestAnsweredWithRequestSe
   EXPECT_TRUE(all[2].success());
 }
 
-TEST(NotARequest, ASeqWithTheWrongTypeGetsAnErrorResponse) {
+TEST(NotARequest, ASeqWithTheWrongTypeGetsAnErrorResponseButAClientsResponseGetsNone) {
+  // A client's response or event answers nothing the adapter asked, and a reply
+  // to it would be noise; any other type is an error.
   Fixture f(dap::frame(R"({"seq":4,"type":"response","command":"threads"})") +
-      dap::frame(R"({"seq":5,"type":7,"command":"threads"})") + request(6, "disconnect"));
+      dap::frame(R"({"seq":5,"type":7,"command":"threads"})") +
+      dap::frame(R"({"seq":6,"type":"event","command":"threads"})") +
+      dap::frame(R"({"seq":7,"type":"banana","command":"threads"})") + request(8, "disconnect"));
   GRDBG_ServeResult r;
   ASSERT_EQ(f.serve(&r), GRDBG_OK);
   std::vector<dap::Msg> all = f.out();
   ASSERT_EQ(all.size(), 3u);
-  for (int i = 0; i < 2; ++i) {
-    EXPECT_FALSE(all[static_cast<size_t>(i)].success());
-    EXPECT_EQ(all[static_cast<size_t>(i)].num("request_seq"), 4 + i);
-    EXPECT_EQ(all[static_cast<size_t>(i)].message(), "not a request");
-  }
+  EXPECT_FALSE(all[0].success());
+  EXPECT_EQ(all[0].num("request_seq"), 5);
+  EXPECT_EQ(all[0].message(), "not a request");
+  EXPECT_FALSE(all[1].success());
+  EXPECT_EQ(all[1].num("request_seq"), 7);
+  EXPECT_EQ(all[1].message(), "not a request");
 }
 
 TEST(NotARequest, ARequestWithNoCommandGetsAnErrorResponseNamingNothing) {
@@ -463,7 +468,7 @@ TEST(Surface, InitializeAdvertisesSupportedInstructionSteppingThenInitialized) {
   ASSERT_GE(all.size(), 3u);
   EXPECT_EQ(all[0].command(), "initialize");
   EXPECT_EQ(all[0].text(),
-      R"({"seq":1,"type":"response","request_seq":1,"success":true,"command":"initialize","body":{"supportsConfigurationDoneRequest":true,"supportsInstructionBreakpoints":true,"supportsSteppingGranularity":true,"supportsReadMemoryRequest":true}})");
+      R"({"seq":1,"type":"response","request_seq":1,"success":true,"command":"initialize","body":{"supportsConfigurationDoneRequest":true,"supportsInstructionBreakpoints":true,"supportsSteppingGranularity":true,"supportsReadMemoryRequest":true,"supportsTerminateRequest":true}})");
   EXPECT_EQ(all[1].text(), R"({"seq":2,"type":"event","event":"initialized"})");
 }
 

@@ -444,6 +444,40 @@ TEST(DapSession, FunctionNamesAreStillThereWhenALaterRequestOfTheSameStopAsksFor
   grdbg_transport_destroy(memory);
 }
 
+TEST(DapSession, ARequestNamingAThreadThatIsNotThereIsRefusedAndAClientsResponseIsNotAnswered) {
+  ToyWorld w(session_program());
+  ASSERT_EQ(w.attach(), GRDBG_OK);
+  dap::Script script;
+  script.request("continue", R"({"threadId":999})")
+      .raw(dap::frame(R"({"seq":50,"type":"response","request_seq":1,"success":true,"command":"x"})"))
+      .request("continue", R"({"threadId":1})");
+  GRDBG_Transport * memory;
+  ASSERT_EQ(grdbg_transport_create_memory(script.bytes().data(), script.bytes().size(), nullptr, &memory), GRDBG_OK);
+  GRDBG_Dap * session;
+  ASSERT_EQ(grdbg_dap_create(w.dbg, memory, nullptr, &session), GRDBG_OK);
+  int line = 11;
+  uint64_t id;
+  ASSERT_EQ(grdbg_debugger_set_breakpoints(w.dbg, "a.toy", &line, 1, &id), GRDBG_OK);
+  w.run_to_pause();
+  EXPECT_EQ(grdbg_dap_notify_stopped(session), GRDBG_OK);
+  GRDBG_ServeResult r;
+  grdbg_dap_serve(session, &r);
+  const uint8_t * out;
+  size_t length;
+  ASSERT_EQ(grdbg_transport_memory_output(memory, &out, &length), GRDBG_OK);
+  std::vector<dap::Msg> all = dap::messages(std::string(reinterpret_cast<const char *>(out), length));
+  std::vector<const dap::Msg *> replies;
+  for (const dap::Msg & m : all) {
+    if (m.is_response()) replies.push_back(&m);
+  }
+  ASSERT_EQ(replies.size(), 2u) << "one for each request, none for the client's response";
+  EXPECT_FALSE(replies[0]->success()) << replies[0]->text();
+  EXPECT_TRUE(replies[1]->success()) << replies[1]->text();
+  w.resume_to_end();
+  grdbg_dap_destroy(session);
+  grdbg_transport_destroy(memory);
+}
+
 TEST(DapSession, AnErrorReplyIsNotAsLargeAsTheRequestThatProvokedIt) {
   // limits.h says the caps cover what the library accepts and sends. An unknown
   // command that fits the inbound cap used to be echoed twice, so the reply

@@ -242,6 +242,8 @@ static GRDBG_Result do_initialize(GRDBG_Dap * dap, const GRDBG_Request * rq) {
   grdbg_out_bool(&out, true);
   grdbg_out_key(&out, "supportsReadMemoryRequest");
   grdbg_out_bool(&out, true);
+  grdbg_out_key(&out, "supportsTerminateRequest");
+  grdbg_out_bool(&out, true);
   r = grdbg_response_end(dap, rq, &out);
   if (r != GRDBG_OK) {
     return r;
@@ -1184,6 +1186,14 @@ GRDBG_Result grdbg_dap_handle(GRDBG_Dap * dap, const GTEXT_JSON_Value * root) {
   if (type != NULL) {
     const char * type_text;
     size_t type_length;
+    if (gtext_json_get_string(type, &type_text, &type_length) == GTEXT_JSON_OK &&
+        ((type_length == 8 && memcmp(type_text, "response", 8) == 0) ||
+            (type_length == 5 && memcmp(type_text, "event", 5) == 0))) {
+      /* A client's response or event answers nothing this adapter asked: it
+       * sends no reverse request, and a reply to a message that is not a
+       * request would only be noise to the client. */
+      return GRDBG_OK;
+    }
     if (gtext_json_get_string(type, &type_text, &type_length) != GTEXT_JSON_OK ||
         type_length != 7 || memcmp(type_text, "request", 7) != 0) {
       return grdbg_response_error(dap, &rq, "not a request");
@@ -1208,7 +1218,15 @@ GRDBG_Result grdbg_dap_handle(GRDBG_Dap * dap, const GTEXT_JSON_Value * root) {
   for (size_t i = 0; i < sizeof requests / sizeof requests[0]; i++) {
     size_t n = strlen(requests[i].name);
     if (n == rq.command_length && memcmp(requests[i].name, rq.command, n) == 0) {
-      result = requests[i].handler(dap, &rq);
+      /* There is one thread, id 1 (the `threads` reply says so): a request
+       * that names another is about something that does not exist. */
+      int64_t thread = 1;
+      if (arg_int(&rq, "threadId", &thread) == 1 && thread != 1) {
+        result = grdbg_response_error(dap, &rq,
+            "threadId does not name a thread; the only thread is 1");
+      } else {
+        result = requests[i].handler(dap, &rq);
+      }
       dispatched = true;
       break;
     }

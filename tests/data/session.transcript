@@ -1,4 +1,4 @@
-{"seq":1,"type":"response","request_seq":1,"success":true,"command":"initialize","body":{"supportsConfigurationDoneRequest":true,"supportsInstructionBreakpoints":true,"supportsSteppingGranularity":true,"supportsReadMemoryRequest":true}}
+{"seq":1,"type":"response","request_seq":1,"success":true,"command":"initialize","body":{"supportsConfigurationDoneRequest":true,"supportsInstructionBreakpoints":true,"supportsSteppingGranularity":true,"supportsReadMemoryRequest":true,"supportsTerminateRequest":true}}
 {"seq":2,"type":"event","event":"initialized"}
 {"seq":3,"type":"response","request_seq":2,"success":true,"command":"launch"}
 {"seq":4,"type":"response","request_seq":3,"success":true,"command":"setBreakpoints","body":{"breakpoints":[{"id":1,"verified":true,"line":2}]}}
