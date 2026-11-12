@@ -31,7 +31,7 @@ host.
 AD-15 says protocols are thin adapters over one model, and this is where that
 is made true. `src/model/` and `model.h` know nothing of JSON, of DAP, of
 `seq` numbers or of `Content-Length`. `src/dap/` holds no debug logic: it maps
-ids (a frame id is a frame index plus one; a `variablesReference` names a
+ids (a frame id is a frame index plus a base that advances at every stop; a `variablesReference` names a
 (frame, scope) pair), converts lines between the client's base and the model's,
 and shapes messages. A breakpoint is set by `grdbg_debugger_set_breakpoints`;
 the adapter's `setBreakpoints` is a loop around it.

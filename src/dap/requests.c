@@ -24,7 +24,7 @@
  * The requests: each is read, turned into a call on the model, and answered.
  *
  * The adapter holds no debug logic beyond id mapping and the shapes of
- * messages (AD-15). A frame id is the model's frame index plus one; a
+ * messages (AD-15). A frame id is the model's frame index plus a base that advances at every stop; a
  * variablesReference names a (frame, scope) pair and is issued by `scopes`
  * and forgotten when the model says what it returned earlier is stale. Lines
  * are converted at the edge: the model is 1-based.
