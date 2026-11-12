@@ -444,4 +444,50 @@ TEST(DapSession, FunctionNamesAreStillThereWhenALaterRequestOfTheSameStopAsksFor
   grdbg_transport_destroy(memory);
 }
 
+TEST(DapSession, AReadMemoryThatRunsPastTheEndOfTheMemoryReturnsWhatThereIsWithTheCountNotRead) {
+  // DAP's ReadMemoryArguments are memoryReference, offset and count. A client
+  // reading fixed-size pages sends no allowPartial, and must get the last
+  // partial page, not an error; unreadableBytes says how short it was.
+  ToyWorld w(session_program(), GRCORE_UNLIMITED, &toy::kMemoryDescriptor);
+  ASSERT_EQ(w.attach(), GRDBG_OK);
+  dap::Script script;
+  script.request("stackTrace", R"({"threadId":1})")
+      .request("readMemory", R"({"memoryReference":"grdbg-memory:1:0","offset":4,"count":16})")
+      .request("readMemory", R"({"memoryReference":"grdbg-memory:1:0","offset":4,"count":6})")
+      .request("continue");
+  GRDBG_Transport * memory;
+  ASSERT_EQ(grdbg_transport_create_memory(script.bytes().data(), script.bytes().size(), nullptr, &memory), GRDBG_OK);
+  GRDBG_Dap * session;
+  ASSERT_EQ(grdbg_dap_create(w.dbg, memory, nullptr, &session), GRDBG_OK);
+  int line = 11;
+  uint64_t id;
+  ASSERT_EQ(grdbg_debugger_set_breakpoints(w.dbg, "a.toy", &line, 1, &id), GRDBG_OK);
+  w.run_to_pause();
+  EXPECT_EQ(grdbg_dap_notify_stopped(session), GRDBG_OK);
+  GRDBG_ServeResult r;
+  EXPECT_EQ(grdbg_dap_serve(session, &r), GRDBG_OK);
+  w.resume_to_end();
+  const uint8_t * out;
+  size_t length;
+  ASSERT_EQ(grdbg_transport_memory_output(memory, &out, &length), GRDBG_OK);
+  std::vector<dap::Msg> all = dap::messages(std::string(reinterpret_cast<const char *>(out), length));
+  std::vector<const dap::Msg *> reads;
+  for (const dap::Msg & m : all) {
+    if (m.is_response() && m.command() == "readMemory") {
+      reads.push_back(&m);
+    }
+  }
+  ASSERT_EQ(reads.size(), 2u);
+  // Bytes 4..9 are 04 05 06 07 08 09; ten asked-for bytes were not there.
+  ASSERT_TRUE(reads[0]->success()) << reads[0]->text();
+  EXPECT_EQ(reads[0]->str("body.data"), "BAUGBwgJ") << reads[0]->text();
+  EXPECT_NE(reads[0]->text().find("\"unreadableBytes\":10"), std::string::npos) << reads[0]->text();
+  // The control: a read that fits is whole and reports nothing unreadable.
+  ASSERT_TRUE(reads[1]->success()) << reads[1]->text();
+  EXPECT_EQ(reads[1]->str("body.data"), "BAUGBwgJ");
+  EXPECT_EQ(reads[1]->text().find("unreadableBytes"), std::string::npos) << reads[1]->text();
+  grdbg_dap_destroy(session);
+  grdbg_transport_destroy(memory);
+}
+
 GRDBG_TEST_MAIN()

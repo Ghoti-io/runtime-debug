@@ -296,6 +296,28 @@ inline const GRCORE_EngineDescriptor kNamedDescriptor = [] {
   return d;
 }();
 
+/// One ten-byte memory whose byte i is i, on every frame.
+inline size_t memory_count(const GRCORE_AbstractFrame *) { return 1; }
+inline GRCORE_Result memory_info(const GRCORE_AbstractFrame *, size_t index,
+    GRCORE_MemoryInfo * out) {
+  if (index != 0) return GRCORE_ERR_INVALID;
+  *out = GRCORE_MemoryInfo{"mem", 10};
+  return GRCORE_OK;
+}
+inline GRCORE_Result memory_read(const GRCORE_AbstractFrame *, size_t index,
+    uint64_t offset, void * buffer, size_t size) {
+  if (index != 0 || offset > 10 || size > 10 - offset) return GRCORE_ERR_INVALID;
+  for (size_t i = 0; i < size; i++) static_cast<uint8_t *>(buffer)[i] = static_cast<uint8_t>(offset + i);
+  return GRCORE_OK;
+}
+
+/// The toy descriptor with a memory, which a DAP client reads with readMemory.
+inline const GRCORE_EngineDescriptor kMemoryDescriptor = [] {
+  GRCORE_EngineDescriptor d = kDescriptor;
+  d.memory = GRCORE_MemoryInterface{memory_count, memory_info, memory_read};
+  return d;
+}();
+
 inline bool push_frame(Toy * t, GRCORE_Context * context, int function) {
   GRCORE_Stack * stack = grcore_context_stack(context);
   const Function & f = t->program.functions[static_cast<size_t>(function)];

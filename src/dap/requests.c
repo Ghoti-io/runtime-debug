@@ -873,11 +873,6 @@ static GRDBG_Result do_read_memory(GRDBG_Dap*dap,const GRDBG_Request*rq) {
     return grdbg_response_error(dap,rq,
         "offset must be an integer when provided; count must be a nonnegative integer within the read limit");
   }
-  bool allow_partial=false;
-  if(arg_bool(rq,"allowPartial",&allow_partial)==-1){
-    free_string(dap,reference);
-    return grdbg_response_error(dap,rq,"allowPartial must be a boolean");
-  }
   /* Every issued reference names the start of its WebAssembly memory, so a
    * negative DAP-relative offset points before that memory's first byte. */
   if(requested_offset<0){
@@ -902,11 +897,11 @@ static GRDBG_Result do_read_memory(GRDBG_Dap*dap,const GRDBG_Request*rq) {
     return grdbg_response_error(dap,rq,
         "memory read exceeds the encoded response limit");
   }
+  /* A read that runs past the end of the memory succeeds with what is there:
+   * DAP's ReadMemoryArguments have no flag to ask for that, and a client
+   * reading fixed-size pages sends none. unreadableBytes says how many of the
+   * count asked for were not. */
   size_t read_count=requested;
-  if(read_count!=(size_t)requested_count&&!allow_partial){
-    free_string(dap,reference);
-    return grdbg_response_error(dap,rq,"memory read extends beyond the memory");
-  }
   if(read_count>SIZE_MAX-2u||((read_count+2u)/3u)>SIZE_MAX/4u){
     free_string(dap,reference);
     return grdbg_response_error(dap,rq,"memory read is too large");

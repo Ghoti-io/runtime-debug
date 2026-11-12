@@ -368,7 +368,8 @@ are ignored and the capabilities do not claim them),
 engine supplies a boundary checker), `setExceptionBreakpoints`,
 `configurationDone`, `threads` (one thread, id 1, `main`), `stackTrace`,
 `scopes`, `variables`, `readMemory` (bounded, read-only, with an omitted offset meaning
-zero and negative offsets checked against the memory boundary), `continue`,
+zero and negative offsets checked against the memory boundary; a read that runs past the end of the
+memory succeeds with what is there and reports the rest in `unreadableBytes`), `continue`,
 `next`, `stepIn`, `stepOut`, `pause` (a no-op
 while stopped: pausing a running guest needs the host to post
 `GRCORE_REQUEST_INTERRUPT`, since the adapter cannot reach a running guest from
