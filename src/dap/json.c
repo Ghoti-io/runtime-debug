@@ -274,7 +274,10 @@ GRDBG_Result grdbg_response_error(GRDBG_Dap * dap,
   grdbg_out_key(&out, "success");
   grdbg_out_bool(&out, false);
   grdbg_out_key(&out, "command");
-  grdbg_out_string_n(&out, request->command, request->command_length);
+  /* What a client sent is echoed only as far as a real command name goes: an
+   * error reply must not be as large as the request that provoked it. */
+  grdbg_out_string_n(&out, request->command,
+      request->command_length < GRDBG_ECHO_MAX ? request->command_length : GRDBG_ECHO_MAX);
   grdbg_out_key(&out, "message");
   grdbg_out_string(&out, message);
   grdbg_out_obj_end(&out);
@@ -329,6 +332,14 @@ GRDBG_Result grdbg_response_end(
     grdbg_out_obj_end(out);
   }
   grdbg_out_obj_end(out);
+  if (!out->failed && !out->buf.failed &&
+      out->buf.length - GRDBG_PREFIX > dap->limits.max_message_bytes) {
+    /* What the library sends is capped as what it accepts is: the reply is
+     * replaced by an error that is small whatever the request was. */
+    grdbg_out_discard(out);
+    return grdbg_response_error(dap, request,
+        "the response would exceed the message limit");
+  }
   if (out->failed || out->buf.failed) {
     /* The body could not be built: say so, in the one way that needs no body.
      * If that cannot be built either, the session's memory is gone and the

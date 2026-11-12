@@ -95,6 +95,9 @@ struct GRDBG_Dap {
                          ///< zero for nothing, else GRDBG_ServeResult + 1.
 };
 
+/** @brief The most of a client's command an error reply echoes back. */
+#define GRDBG_ECHO_MAX 128u
+
 /** @brief A message being built. */
 typedef struct GRDBG_Out {
   GRDBG_Buf buf;

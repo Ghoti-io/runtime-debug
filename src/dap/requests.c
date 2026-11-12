@@ -1134,13 +1134,14 @@ static const struct {
 
 static GRDBG_Result unsupported(GRDBG_Dap * dap, const GRDBG_Request * rq) {
   static const char prefix[] = "unsupported request: ";
-  size_t size = sizeof prefix + rq->command_length;
+  const size_t echoed = rq->command_length < GRDBG_ECHO_MAX ? rq->command_length : GRDBG_ECHO_MAX;
+  size_t size = sizeof prefix + echoed;
   char * message = dap->allocator->malloc_fn(dap->allocator->ctx, size);
   if (message == NULL) {
     return grdbg_response_error(dap, rq, "unsupported request");
   }
   memcpy(message, prefix, sizeof prefix - 1);
-  memcpy(message + sizeof prefix - 1, rq->command, rq->command_length);
+  memcpy(message + sizeof prefix - 1, rq->command, echoed);
   message[size - 1] = '\0';
   GRDBG_Result r = grdbg_response_error(dap, rq, message);
   dap->allocator->free_fn(dap->allocator->ctx, message);

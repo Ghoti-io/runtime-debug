@@ -444,6 +444,45 @@ TEST(DapSession, FunctionNamesAreStillThereWhenALaterRequestOfTheSameStopAsksFor
   grdbg_transport_destroy(memory);
 }
 
+TEST(DapSession, AnErrorReplyIsNotAsLargeAsTheRequestThatProvokedIt) {
+  // limits.h says the caps cover what the library accepts and sends. An unknown
+  // command that fits the inbound cap used to be echoed twice, so the reply
+  // was about twice the cap.
+  ToyWorld w(session_program());
+  ASSERT_EQ(w.attach(), GRDBG_OK);
+  GRDBG_Limits limits;
+  grdbg_limits_default(&limits);
+  limits.max_message_bytes = 1024;
+  dap::Script script;
+  script.request(std::string(700, 'x'));
+  GRDBG_Transport * memory;
+  ASSERT_EQ(grdbg_transport_create_memory(script.bytes().data(), script.bytes().size(), nullptr, &memory), GRDBG_OK);
+  GRDBG_Dap * session;
+  ASSERT_EQ(grdbg_dap_create(w.dbg, memory, &limits, &session), GRDBG_OK);
+  int line = 11;
+  uint64_t id;
+  ASSERT_EQ(grdbg_debugger_set_breakpoints(w.dbg, "a.toy", &line, 1, &id), GRDBG_OK);
+  w.run_to_pause();
+  EXPECT_EQ(grdbg_dap_notify_stopped(session), GRDBG_OK);
+  GRDBG_ServeResult r;
+  grdbg_dap_serve(session, &r);
+  const uint8_t * out;
+  size_t length;
+  ASSERT_EQ(grdbg_transport_memory_output(memory, &out, &length), GRDBG_OK);
+  std::vector<dap::Msg> all = dap::messages(std::string(reinterpret_cast<const char *>(out), length));
+  bool saw = false;
+  for (const dap::Msg & m : all) {
+    if (m.is_response() && !m.success()) {
+      saw = true;
+      EXPECT_LE(m.text().size(), 1024u) << "the reply is larger than the cap";
+    }
+  }
+  EXPECT_TRUE(saw);
+  w.resume_to_end();
+  grdbg_dap_destroy(session);
+  grdbg_transport_destroy(memory);
+}
+
 TEST(DapSession, AReadMemoryThatRunsPastTheEndOfTheMemoryReturnsWhatThereIsWithTheCountNotRead) {
   // DAP's ReadMemoryArguments are memoryReference, offset and count. A client
   // reading fixed-size pages sends no allowPartial, and must get the last
