@@ -148,9 +148,9 @@ static bool step_satisfied(const GRDBG_Debugger * d, const Place * place) {
   if (place->line == 0 && d->step_line == 0) {
     switch (d->step) {
       case GRDBG_STEP_IN:
-        return place->depth > d->step_depth ||
-            (place->depth == d->step_depth &&
-                identity_moved);
+        /* Any other depth is somewhere else, the caller after a return
+         * included; at the same depth, another function or offset is. */
+        return place->depth != d->step_depth || identity_moved;
       case GRDBG_STEP_OVER:
         return place->depth < d->step_depth ||
             (place->depth == d->step_depth && identity_moved);

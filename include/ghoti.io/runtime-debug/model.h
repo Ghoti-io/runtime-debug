@@ -295,8 +295,8 @@ GRDBG_API bool grdbg_debugger_armed(const GRDBG_Debugger * debugger);
  * Stepping is measured on the abstract frame walk: depth is the number of
  * frames. Line engines use (file, line); instruction engines with line zero
  * use their full-width (function, offset) poll identity. For a line-zero
- * engine, *In* stops on entry to a deeper frame or another function at the
- * same depth, *Over* stops after the current function returns or changes at
+ * engine, *In* stops at the next poll at another depth (a deeper frame, or the
+ * caller after a return) or at another (function, offset) at the same depth, *Over* stops after the current function returns or changes at
  * the same depth, and *Out* stops at a smaller depth. Line engines retain
  * source-location stepping. *Instruction* stops at the next distinct
  * full-width identity. With no outer frame

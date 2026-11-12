@@ -671,6 +671,68 @@ TEST(Stepping, LineZeroEnginesStepAtTheNextIdentity) {
   }
 }
 
+/* A caller that polls, calls a callee that polls once and returns, then polls
+ * again. Resuming from the callee's poll pops its frame before the caller's. */
+GRCORE_Step run_return_step_sequence(GRCORE_Context *context,void *opaque) {
+  auto *state=static_cast<FunctionStepSequence *>(opaque);
+  GRCORE_Stack *stack=grcore_context_stack(context);
+  GRCORE_FrameRef frame;
+  if(state->phase==0){
+    if(grcore_stack_push(stack,state->engine,1,&frame)!=GRCORE_OK)
+      return GRCORE_STEP_FINISHED;
+    state->phase=1;
+    GRCORE_Verdict verdict=sequence_poll(context,10,1);
+    if(verdict==GRCORE_VERDICT_UNWIND)return GRCORE_STEP_UNWOUND;
+    if(verdict==GRCORE_VERDICT_PAUSE)return GRCORE_STEP_PAUSED;
+  }
+  if(state->phase==1){
+    if(grcore_stack_push(stack,state->engine,1,&frame)!=GRCORE_OK)
+      return GRCORE_STEP_FINISHED;
+    state->phase=2;
+    GRCORE_Verdict verdict=sequence_poll(context,20,2);
+    if(verdict==GRCORE_VERDICT_UNWIND)return GRCORE_STEP_UNWOUND;
+    if(verdict==GRCORE_VERDICT_PAUSE)return GRCORE_STEP_PAUSED;
+  }
+  if(state->phase==2){
+    grcore_stack_pop(stack); // the callee returns
+    state->phase=3;
+    GRCORE_Verdict verdict=sequence_poll(context,10,4);
+    if(verdict==GRCORE_VERDICT_UNWIND)return GRCORE_STEP_UNWOUND;
+    if(verdict==GRCORE_VERDICT_PAUSE)return GRCORE_STEP_PAUSED;
+  }
+  if(state->phase==3){grcore_stack_pop(stack);state->phase=4;}
+  return GRCORE_STEP_FINISHED;
+}
+
+/* A step in from a callee's last poll: the next poll is in the caller, one
+ * level out. design.md: In stops when (location, depth) differs. A line-zero
+ * engine used to let the program run on to the next breakpoint or the end. */
+TEST(Stepping, LineZeroStepInFromACalleesLastPollStopsInTheCaller) {
+  ToyWorld w(basic_program());
+  GRCORE_EngineId engine=0;FunctionStepSequence state{};
+  ASSERT_EQ(grcore_engine_register(w.ctx,&wide_engine,&engine),GRCORE_OK);
+  state.engine=engine;
+  ASSERT_EQ(w.attach(),GRDBG_OK);
+  const GRCORE_PollIdentity last_of_callee[]={{20,2,engine}};
+  uint64_t id=0;
+  ASSERT_EQ(grdbg_debugger_set_instruction_breakpoints(w.dbg,"wide.toy",
+      last_of_callee,1,&id),GRDBG_OK);
+  GRCORE_Outcome outcome;
+  ASSERT_EQ(grcore_run(w.ctx,run_return_step_sequence,&state,&outcome),GRCORE_OK);
+  ASSERT_EQ(outcome,GRCORE_OUTCOME_PAUSED);
+  GRDBG_FrameIdentity here=GRDBG_FRAME_IDENTITY_INIT;
+  ASSERT_EQ(grdbg_debugger_frame_identity(w.dbg,0,&here),GRDBG_OK);
+  ASSERT_EQ(here.function,20u) << "the control: stopped in the callee's last poll";
+  ASSERT_EQ(here.offset,2u);
+  ASSERT_EQ(grdbg_debugger_step(w.dbg,GRDBG_STEP_IN),GRDBG_OK);
+  ASSERT_EQ(grcore_resume(w.ctx,&outcome),GRCORE_OK);
+  ASSERT_EQ(outcome,GRCORE_OUTCOME_PAUSED) << "it ran on to the end";
+  GRDBG_FrameIdentity there=GRDBG_FRAME_IDENTITY_INIT;
+  ASSERT_EQ(grdbg_debugger_frame_identity(w.dbg,0,&there),GRDBG_OK);
+  EXPECT_EQ(there.function,10u);
+  EXPECT_EQ(there.offset,4u);
+}
+
 TEST(Stepping, LineMappedStepOverIgnoresEngineAtSameSourceLocation) {
   ToyWorld w(basic_program());
   GRCORE_EngineId first_engine=0,second_engine=0;
