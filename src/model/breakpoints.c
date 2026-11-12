@@ -157,6 +157,11 @@ GRDBG_Result grdbg_debugger_set_breakpoints(GRDBG_Debugger * d,
   d->bp_count = total;
   d->bp_capacity = total;
   if (hits != NULL) {
+    /* The ids a stop matched are kept: a second look at the same stop reads
+     * them from the new table. */
+    if (d->hit_count > 0) {
+      memcpy(hits, d->hits, d->hit_count * sizeof *hits);
+    }
     grdbg_free(d, d->hits);
     d->hits = hits;
     d->hit_capacity = total;
@@ -226,7 +231,10 @@ GRDBG_Result grdbg_debugger_set_instruction_breakpoints(GRDBG_Debugger * d,
       grdbg_free(d, d->bps[i].source);
   grdbg_free(d, d->bps); d->bps = table;
   d->bp_count = total; d->bp_capacity = total;
-  if (hits != NULL) { grdbg_free(d, d->hits); d->hits = hits; d->hit_capacity = total; }
+  if (hits != NULL) {
+    if (d->hit_count > 0) memcpy(hits, d->hits, d->hit_count * sizeof *hits);
+    grdbg_free(d, d->hits); d->hits = hits; d->hit_capacity = total;
+  }
   for (size_t i = 0; i < count; i++) out_ids[i] = table[n + i].id;
   d->next_id += count;
   return GRDBG_OK;

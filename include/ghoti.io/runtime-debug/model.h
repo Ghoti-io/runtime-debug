@@ -359,7 +359,8 @@ GRDBG_API GRDBG_Result grdbg_debugger_disarm(GRDBG_Debugger * debugger);
  *
  * @param debugger The debugger.
  * @param out_stop Receives the stop. Written only on success; its pointers
- *   are valid until the next resume.
+ *   are valid until the next resume, or until a call that sets breakpoints and
+ *   so may replace the table `hit_ids` points into.
  * @return ::GRDBG_OK, or ::GRDBG_ERR_INVALID unless the context is paused or
  *   at-poll and held by the caller.
  */
@@ -383,8 +384,9 @@ GRDBG_API GRDBG_Result grdbg_debugger_frames(GRDBG_Debugger * debugger,
     size_t * out_total, size_t * out_available);
 
 /**
- * @brief One recorded frame, innermost first. The frame ids a client sees are
- *   `index + 1`.
+ * @brief One recorded frame, innermost first. A frame id a client sees is the
+ *   frame's index plus a base that advances at every stop, so that an id from
+ *   an earlier stop names nothing.
  *
  * @param debugger The debugger.
  * @param index Below the available count.

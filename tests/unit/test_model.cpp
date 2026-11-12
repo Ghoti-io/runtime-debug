@@ -936,6 +936,27 @@ TEST(Breakpoints, ANonOwnerIsRefusedAndNothingChanges) {
   EXPECT_FALSE(grdbg_debugger_armed(w.dbg));
 }
 
+TEST(Breakpoints, TheIdsAStopMatchedSurviveBreakpointsSetAfterItThatGrowTheTable) {
+  ToyWorld w(basic_program());
+  ASSERT_EQ(w.attach(), GRDBG_OK);
+  int line = 3;
+  uint64_t id;
+  ASSERT_EQ(grdbg_debugger_set_breakpoints(w.dbg, "a.toy", &line, 1, &id), GRDBG_OK);
+  w.run_to_pause();
+  // More breakpoints than the table was sized for, in another source, so that
+  // the first one stays set and the table it matched into is replaced.
+  std::vector<int> lines(64);
+  for (size_t i = 0; i < lines.size(); ++i) {
+    lines[i] = static_cast<int>(i) + 1;
+  }
+  std::vector<uint64_t> ids(lines.size());
+  ASSERT_EQ(grdbg_debugger_set_breakpoints(w.dbg, "b.toy", lines.data(), lines.size(), ids.data()), GRDBG_OK);
+  GRDBG_Stop stop;
+  ASSERT_EQ(grdbg_debugger_stopped(w.dbg, &stop), GRDBG_OK);
+  ASSERT_EQ(stop.hit_count, 1u);
+  EXPECT_EQ(stop.hit_ids[0], id);
+}
+
 TEST(Breakpoints, ABreakpointStopsBeforeItsLineRunsAndTheStackShowsIt) {
   ToyWorld w(basic_program());
   ASSERT_EQ(w.attach(), GRDBG_OK);
