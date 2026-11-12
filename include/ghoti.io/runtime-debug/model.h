@@ -398,8 +398,11 @@ GRDBG_API GRDBG_Result grdbg_debugger_frame(
     GRDBG_Debugger * debugger, size_t index, GRDBG_Frame * out_frame);
 
 /** @brief Reads a frame's exact instruction identity and optional function name.
- * `out_identity->size` must be at least sizeof(GRDBG_FrameIdentity); larger
- * sizes are accepted and unknown trailing storage is left untouched. */
+ * `out_identity->size` says how much of the struct the caller has. It must reach
+ * `engine`'s offset (the layout before `engine` was added is still served); the
+ * `engine` member is written only when the size covers it, and a caller that
+ * needs it passes sizeof(GRDBG_FrameIdentity). Larger sizes are accepted and
+ * unknown trailing storage is left untouched. */
 GRDBG_API GRDBG_Result grdbg_debugger_frame_identity(
     GRDBG_Debugger * debugger, size_t index,
     GRDBG_FrameIdentity * out_identity);
