@@ -267,11 +267,12 @@ GRDBG_Result grdbg_dap_send(GRDBG_Dap * dap, GRDBG_Out * out) {
     } else {
       char * start = out->buf.data + GRDBG_PREFIX - (size_t)n;
       memcpy(start, header, (size_t)n);
-      dap->out_seq++;
       result = dap->transport.write(
           dap->transport.user, start, (size_t)n + body);
       if (result != GRDBG_OK) {
         result = result == GRDBG_ERR_OOM ? result : GRDBG_ERR_IO;
+      } else {
+        dap->out_seq++; /* counted only once sent, as the stack-buffer reply does */
       }
     }
   }

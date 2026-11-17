@@ -284,14 +284,17 @@ GRDBG_Result grdbg_response_error(GRDBG_Dap * dap,
   return grdbg_dap_send(dap, &out);
 }
 
-GRDBG_Result grdbg_response_oom(GRDBG_Dap * dap, int64_t request_seq,
-    const char * command, size_t command_length) {
+GRDBG_Result grdbg_response_plain(GRDBG_Dap * dap, int64_t request_seq,
+    const char * command, size_t command_length, const char * message) {
   /* No allocation: the message is built in a buffer on the stack, because the
    * session's memory is what has just run out. The command is copied only if
    * it is plain, so that nothing needs escaping. */
   char name[64];
   size_t n = 0;
-  for (size_t i = 0; i < command_length && n + 1 < sizeof name; i++) {
+  if (command_length >= sizeof name) {
+    command_length = 0; /* too long to be a command name: sent blank, not cut short */
+  }
+  for (size_t i = 0; i < command_length; i++) {
     char c = command[i];
     bool plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
         (c >= '0' && c <= '9') || c == '_';
@@ -306,8 +309,8 @@ GRDBG_Result grdbg_response_oom(GRDBG_Dap * dap, int64_t request_seq,
   char * body = frame + GRDBG_PREFIX;
   int length = snprintf(body, sizeof frame - GRDBG_PREFIX,
       "{\"seq\":%lld,\"type\":\"response\",\"request_seq\":%lld,"
-      "\"success\":false,\"command\":\"%s\",\"message\":\"out of memory\"}",
-      (long long)next_seq(dap), (long long)request_seq, name);
+      "\"success\":false,\"command\":\"%s\",\"message\":\"%s\"}",
+      (long long)next_seq(dap), (long long)request_seq, name, message);
   if (length < 0 || (size_t)length >= sizeof frame - GRDBG_PREFIX) {
     return GRDBG_ERR_INTERNAL;
   }
@@ -324,6 +327,11 @@ GRDBG_Result grdbg_response_oom(GRDBG_Dap * dap, int64_t request_seq,
   }
   dap->out_seq++;
   return GRDBG_OK;
+}
+
+GRDBG_Result grdbg_response_oom(GRDBG_Dap * dap, int64_t request_seq,
+    const char * command, size_t command_length) {
+  return grdbg_response_plain(dap, request_seq, command, command_length, "out of memory");
 }
 
 GRDBG_Result grdbg_response_end(

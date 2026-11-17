@@ -95,22 +95,44 @@ static GRDBG_Result fail(GRDBG_Dap * dap, GRDBG_Result why) {
 
 /* The seq and the command of a request that could not be parsed, read off the
  * text: the first "seq" key followed by an integer, and the first "command"
- * key followed by a string with no escape in it. Anything else leaves the
- * defaults (seq 0, no command). */
+ * key followed by a string with no escape in it, each as a key of the
+ * outermost object (a "seq" inside "arguments" is not the request's). Anything
+ * else leaves the defaults (seq 0, no command). */
+static bool is_space(char c) {
+  return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+}
+
 static const char * find_key(const char * body, size_t length, const char * key) {
   size_t n = strlen(key);
-  for (size_t i = 0; i + n + 2 < length; i++) {
-    if (body[i] == '"' && memcmp(body + i + 1, key, n) == 0 && body[i + 1 + n] == '"') {
-      size_t j = i + n + 2;
-      while (j < length && (body[j] == ' ' || body[j] == '\t')) {
-        j++;
+  int depth = 0;
+  for (size_t i = 0; i < length; i++) {
+    char c = body[i];
+    if (c == '{' || c == '[') {
+      depth++;
+    } else if (c == '}' || c == ']') {
+      depth--;
+    } else if (c == '"') {
+      size_t start = i + 1;
+      size_t end = start;
+      while (end < length && body[end] != '"') {
+        end += body[end] == '\\' ? 2 : 1;
       }
-      if (j < length && body[j] == ':') {
-        j++;
-        while (j < length && (body[j] == ' ' || body[j] == '\t')) {
+      if (end >= length) {
+        return NULL;
+      }
+      i = end;
+      if (depth == 1 && end - start == n && memcmp(body + start, key, n) == 0) {
+        size_t j = end + 1;
+        while (j < length && is_space(body[j])) {
           j++;
         }
-        return body + j;
+        if (j < length && body[j] == ':') {
+          j++;
+          while (j < length && is_space(body[j])) {
+            j++;
+          }
+          return body + j;
+        }
       }
     }
   }
@@ -198,7 +220,22 @@ GRDBG_Result grdbg_dap_serve(GRDBG_Dap * dap, GRDBG_ServeResult * out_result) {
         }
         return GRDBG_ERR_OOM;
       }
-      continue; /* well framed, but not JSON: nothing to answer to */
+      /* Well framed, but not JSON (or a duplicate key, which the parser
+       * refuses): the client is waiting, so it is told, by the same plain
+       * reading of the text as above. A message that names neither a seq nor a
+       * command is not a request and gets no answer. */
+      int64_t seq = 0;
+      const char * command = "";
+      size_t command_length = 0;
+      scan_request(body, length, &seq, &command, &command_length);
+      if (seq != 0 || command_length != 0) {
+        r = grdbg_response_plain(dap, seq, command, command_length,
+            "the request is not valid JSON");
+        if (r != GRDBG_OK && r != GRDBG_ERR_OOM) {
+          return fail(dap, r);
+        }
+      }
+      continue;
     }
     r = grdbg_dap_handle(dap, root);
     grdbg_dap_free_json(root);

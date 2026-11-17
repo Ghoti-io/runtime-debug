@@ -323,6 +323,51 @@ TEST(NotARequest, BodiesThatAreNotJsonAreDroppedAndTheSessionContinues) {
   EXPECT_EQ(all[0].command(), "threads");
 }
 
+TEST(NotARequest, WellFramedInvalidJsonThatNamesASeqOrACommandIsAnsweredNotLeftWaiting) {
+  // A duplicate key is refused by the parser; the client is told, with the seq
+  // and command read off the text, and the session goes on.
+  Fixture f(dap::frame(R"({"seq":7,"type":"request","command":"threads","command":"x"})") +
+      dap::frame(R"({"seq":8,"command":"threads",)") + request(9, "disconnect"));
+  GRDBG_ServeResult r;
+  ASSERT_EQ(f.serve(&r), GRDBG_OK);
+  std::vector<dap::Msg> all = f.out();
+  ASSERT_EQ(all.size(), 3u);
+  EXPECT_FALSE(all[0].success());
+  EXPECT_EQ(all[0].num("request_seq"), 7);
+  EXPECT_EQ(all[0].command(), "threads");
+  EXPECT_EQ(all[0].message(), "the request is not valid JSON");
+  EXPECT_EQ(all[1].num("request_seq"), 8);
+  EXPECT_FALSE(all[1].success());
+  EXPECT_EQ(all[2].command(), "disconnect");
+  // The seqs the server sends count up with no gap or repeat.
+  EXPECT_EQ(all[0].num("seq"), 1);
+  EXPECT_EQ(all[1].num("seq"), 2);
+  EXPECT_EQ(all[2].num("seq"), 3);
+}
+
+TEST(NotARequest, OnlyTheOutermostSeqAndCommandAreReadOffAMessageThatDoesNotParse) {
+  // The seq inside "arguments" is not the request's; a newline after the colon is whitespace.
+  Fixture f(dap::frame("{\"arguments\":{\"seq\":99,\"command\":\"evil\"},\"seq\":\n 5,\"command\":\n\"threads\",\"command\":1}") +
+      request(6, "disconnect"));
+  GRDBG_ServeResult r;
+  ASSERT_EQ(f.serve(&r), GRDBG_OK);
+  std::vector<dap::Msg> all = f.out();
+  ASSERT_EQ(all.size(), 2u);
+  EXPECT_EQ(all[0].num("request_seq"), 5);
+  EXPECT_EQ(all[0].command(), "threads");
+}
+
+TEST(NotARequest, ACommandTooLongToBeANameIsSentBlankNotCutShort) {
+  std::string name(80, 'a');
+  Fixture f(dap::frame("{\"seq\":3,\"command\":\"" + name + "\",\"command\":1}") + request(4, "disconnect"));
+  GRDBG_ServeResult r;
+  ASSERT_EQ(f.serve(&r), GRDBG_OK);
+  std::vector<dap::Msg> all = f.out();
+  ASSERT_EQ(all.size(), 2u);
+  EXPECT_EQ(all[0].command(), "");
+  EXPECT_EQ(all[0].num("request_seq"), 3);
+}
+
 TEST(NotARequest, JsonThatIsNotAnObjectOrHasNeitherASeqNorACommandIsDropped) {
   Fixture f(dap::frame("[1,2,3]") + dap::frame("42") + dap::frame("\"threads\"") + dap::frame("null") +
       dap::frame("{}") + dap::frame(R"({"type":"request"})") + dap::frame(R"({"seq":"one","type":"request"})") +
@@ -406,7 +451,13 @@ TEST(NotARequest, ANestTooDeepForTheJsonLimitIsDroppedAndTheSessionContinues) {
   Fixture f(dap::frame(body) + request(2, "disconnect"));
   GRDBG_ServeResult r;
   ASSERT_EQ(f.serve(&r), GRDBG_OK);
-  ASSERT_EQ(f.out().size(), 1u);  // the nest drew nothing; disconnect was answered
+  {
+    std::vector<dap::Msg> all = f.out();
+    ASSERT_EQ(all.size(), 2u);  // the nest is refused by name, and disconnect was answered
+    EXPECT_FALSE(all[0].success());
+    EXPECT_EQ(all[0].command(), "threads");
+    EXPECT_EQ(all[0].num("request_seq"), 1);
+  }
   // The same message nested 60 deep is within the limit.
   deep.clear();
   for (int i = 0; i < 50; ++i) {
@@ -438,7 +489,7 @@ TEST(NotARequest, AJsonDepthALimitRaisedWithoutBoundIsStillHeldToTheCeiling) {
   EXPECT_EQ(within.out().size(), 2u);  // the request and the disconnect were answered
   Fixture beyond(request_nested(600) + request(2, "disconnect"), 4096, basic_program(), &limits);
   ASSERT_EQ(beyond.serve(&r), GRDBG_OK);
-  EXPECT_EQ(beyond.out().size(), 1u);  // the nest drew nothing; disconnect was answered
+  EXPECT_EQ(beyond.out().size(), 2u);  // the nest was refused by name; disconnect was answered
 }
 
 TEST(NotARequest, AnEmbeddedNulOrNonStringCommandOrArgumentIsAnErrorNotAFault) {
