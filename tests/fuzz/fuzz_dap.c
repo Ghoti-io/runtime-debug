@@ -75,8 +75,42 @@ static GRCORE_Result fuzz_variable(const GRCORE_AbstractFrame * frame,
   return GRCORE_OK;
 }
 
-static const GRCORE_EngineDescriptor fuzz_engine = GRCORE_ENGINE_DESCRIPTOR_INIT("fuzz", NULL, fuzz_locate,
-    NULL, {fuzz_scope_count, fuzz_scope, fuzz_variable}, {0, 0, 0}, NULL, NULL, NULL, NULL);
+/* One ten-byte memory on every frame, byte i being i, so that readMemory, the
+ * memory scope and the memory references are reached and not only refused. */
+static size_t fuzz_memory_count(const GRCORE_AbstractFrame * frame) {
+  (void)frame;
+  return 1;
+}
+
+static GRCORE_Result fuzz_memory_info(
+    const GRCORE_AbstractFrame * frame, size_t index, GRCORE_MemoryInfo * out) {
+  (void)frame;
+  if (index != 0) {
+    return GRCORE_ERR_INVALID;
+  }
+  *out = (GRCORE_MemoryInfo){"mem", 10};
+  return GRCORE_OK;
+}
+
+static GRCORE_Result fuzz_memory_read(const GRCORE_AbstractFrame * frame, size_t index,
+    uint64_t offset, void * buffer, size_t size) {
+  (void)frame;
+  if (index != 0 || offset > 10 || size > 10 - offset) {
+    return GRCORE_ERR_INVALID;
+  }
+  for (size_t i = 0; i < size; i++) {
+    ((uint8_t *)buffer)[i] = (uint8_t)(offset + i);
+  }
+  return GRCORE_OK;
+}
+
+static GRCORE_Result fuzz_register(GRCORE_Context * context, GRCORE_EngineId * id) {
+  /* Static: a registration keeps the pointer it is given. */
+  static GRCORE_EngineDescriptor d = GRCORE_ENGINE_DESCRIPTOR_INIT("fuzz", NULL, fuzz_locate,
+      NULL, {fuzz_scope_count, fuzz_scope, fuzz_variable}, {0, 0, 0}, NULL, NULL, NULL, NULL);
+  d.memory = (GRCORE_MemoryInterface){fuzz_memory_count, fuzz_memory_info, fuzz_memory_read};
+  return grcore_engine_register(context, &d, id);
+}
 
 static GRCORE_Step fuzz_entry(GRCORE_Context * context, void * state) {
   (void)state;
@@ -212,7 +246,7 @@ int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size) {
   GRDBG_Debugger * debugger;
   GRDBG_Transport * transport;
   GRDBG_Dap * dap;
-  if (grcore_engine_register(context, &fuzz_engine, &id) == GRCORE_OK && id == 1 &&
+  if (fuzz_register(context, &id) == GRCORE_OK && id == 1 &&
       grcore_run(context, fuzz_entry, NULL, &outcome) == GRCORE_OK &&
       outcome == GRCORE_OUTCOME_PAUSED &&
       grdbg_debugger_attach(context, &limits, &debugger) == GRDBG_OK &&

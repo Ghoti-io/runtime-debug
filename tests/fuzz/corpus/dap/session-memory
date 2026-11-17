@@ -1,0 +1,25 @@
+?Content-Length: 84
+
+{"seq":1,"type":"request","command":"initialize","arguments":{"linesStartAt1":true}}Content-Length: 60
+
+{"seq":2,"type":"request","command":"launch","arguments":{}}Content-Length: 56
+
+{"seq":3,"type":"request","command":"configurationDone"}Content-Length: 76
+
+{"seq":4,"type":"request","command":"stackTrace","arguments":{"threadId":1}}Content-Length: 71
+
+{"seq":5,"type":"request","command":"scopes","arguments":{"frameId":1}}Content-Length: 85
+
+{"seq":6,"type":"request","command":"variables","arguments":{"variablesReference":2}}Content-Length: 85
+
+{"seq":7,"type":"request","command":"variables","arguments":{"variablesReference":3}}Content-Length: 121
+
+{"seq":8,"type":"request","command":"readMemory","arguments":{"memoryReference":"grdbg-memory:1:0","offset":2,"count":5}}Content-Length: 121
+
+{"seq":9,"type":"request","command":"readMemory","arguments":{"memoryReference":"grdbg-memory:1:0","offset":8,"count":5}}Content-Length: 122
+
+{"seq":10,"type":"request","command":"readMemory","arguments":{"memoryReference":"grdbg-memory:1:0","offset":0,"count":0}}Content-Length: 108
+
+{"seq":11,"type":"request","command":"disassemble","arguments":{"memoryReference":"x","instructionCount":2}}Content-Length: 90
+
+{"seq":12,"type":"request","command":"disconnect","arguments":{"terminateDebuggee":false}}
