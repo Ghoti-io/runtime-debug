@@ -114,7 +114,7 @@ const GRCORE_EngineDescriptor compiled_snapshot_engine = {
   {0, 0, 0}, nullptr, nullptr, nullptr, nullptr, nullptr,
   {compiled_snapshot_memory_count, compiled_snapshot_memory_info,
       compiled_snapshot_memory_read},
-  nullptr, nullptr, nullptr
+  nullptr, nullptr, nullptr, nullptr
 };
 
 struct CompiledSnapshotCode {
