@@ -247,7 +247,7 @@ TESTFLAGS := `PKG_CONFIG_PATH=$(PKG_CONFIG_LOOKUP_PATH) pkg-config --libs --cfla
 # coverage clears this: --coverage links the gcov runtime, whose mangle_path
 # check-symbols is right to reject in a shipping library.
 TEST_GATES ?= check-symbols check-aliasing check-stamps check-labels \
-	check-edges check-gates fuzz-replay examples
+	check-edges check-gates fuzz-replay examples check-sanitizer-build
 
 VALGRIND_FLAGS := --leak-check=full --show-leak-kinds=definite,indirect,possible --track-origins=yes --error-exitcode=1 --suppressions=tests/valgrind.supp
 
@@ -382,6 +382,7 @@ $(APP_DIR)/examples/%$(EXE_EXTENSION): examples/%.c $(APP_DIR)/$(STATIC_TARGET) 
 
 .PHONY: clean cloc docs docs-pdf examples coverage check-symbols check-stamps check-aliasing
 .PHONY: check-labels check-edges check-gates bench test-tsan fuzz-replay
+.PHONY: check-sanitizer-build
 .PHONY: all install test test-quiet test-asan test-valgrind test-valgrind-quiet test-watch uninstall watch
 .PHONY: all-debug install-debug test-debug test-valgrind-debug test-watch-debug uninstall-debug watch-debug
 .PHONY: fuzz fuzz-clean fuzz-dap fuzz-run-dap
@@ -751,6 +752,24 @@ TSAN_TEST_EXECUTABLES := $(addprefix $(TSAN_APP_DIR)/,$(addsuffix $(EXE_EXTENSIO
 # halt_on_error stops at the first race rather than repeating it per test.
 TSAN_RUN_ENV := LD_PRELOAD= LD_LIBRARY_PATH="$(TSAN_APP_DIR):$(LIB_INSTALL_PATH)/$(SUITE)" \
 	TSAN_OPTIONS="halt_on_error=1:history_size=7:second_deadlock_stack=1"
+
+# The sanitizer trees are built with their own flags (-O1 and the
+# instrumentation: ASan+UBSan in build/<BUILD>-asan, ThreadSanitizer in
+# build/<BUILD>-tsan), and with -Werror a warning that only those flags raise
+# fails test-asan or test-tsan while `make test` passes. Nothing else built
+# those trees, so such a warning went unseen until someone ran the sanitizer
+# target. So `make test` builds every ASan+UBSan and ThreadSanitizer test
+# program (library objects, test objects and the link) without running them:
+# running is test-asan's and test-tsan's job. The TSan programs link against
+# the ordinary installed dependencies, so building them needs nothing more.
+# Linux only, where both sanitizers are part of the toolchain.
+check-sanitizer-build: ## Fail if the ASan+UBSan or ThreadSanitizer test programs stop building
+ifeq ($(OS_NAME), Linux)
+check-sanitizer-build: $(ASAN_TEST_EXECUTABLES) $(TSAN_TEST_EXECUTABLES)
+	@printf 'The ASan+UBSan and ThreadSanitizer test programs build.\n'
+else
+	@printf 'check-sanitizer-build: skipped (Linux only)\n'
+endif
 
 test-tsan: $(TSAN_TEST_EXECUTABLES) ## Build with TSan and run the tests (Linux only)
 ifeq ($(OS_NAME), Linux)
