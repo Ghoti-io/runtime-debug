@@ -39,7 +39,7 @@ struct CompiledSnapshotState {
 
 const GRCORE_Key compiled_snapshot_key = GRCORE_KEY_INIT(
     "compiled snapshot state", GRCORE_CARDINALITY_ONE, GRCORE_PHASE_NONE,
-    nullptr, nullptr, nullptr, nullptr, nullptr);
+    nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
 
 GRCORE_SlotKind compiled_snapshot_slot_kind(const GRCORE_AbstractFrame *,
     size_t index) {
@@ -114,7 +114,7 @@ const GRCORE_EngineDescriptor compiled_snapshot_engine = {
   {0, 0, 0}, nullptr, nullptr, nullptr, nullptr, nullptr,
   {compiled_snapshot_memory_count, compiled_snapshot_memory_info,
       compiled_snapshot_memory_read},
-  nullptr, nullptr, nullptr, nullptr
+  nullptr, nullptr, nullptr, nullptr, nullptr
 };
 
 struct CompiledSnapshotCode {
@@ -1081,7 +1081,7 @@ TEST(Arming, AnAttachedDebuggerWithNothingToDoLeavesTheFastPathAlone) {
   // A handler of another service never runs: no poll left the fast path.
   int slow_polls = 0;
   static const GRCORE_Key probe_key = GRCORE_KEY_INIT("probe", GRCORE_CARDINALITY_ONE, GRCORE_PHASE_OBSERVE, nullptr,
-      [](GRCORE_Context *, void * v, GRCORE_PollCall *) { ++*static_cast<int *>(v); }, nullptr, nullptr, nullptr);
+      [](GRCORE_Context *, void * v, GRCORE_PollCall *) { ++*static_cast<int *>(v); }, nullptr, nullptr, nullptr, nullptr);
   ASSERT_EQ(grcore_context_register(w.ctx, &probe_key, &slow_polls), GRCORE_OK);
   GRCORE_Outcome outcome;
   ASSERT_EQ(w.run(&outcome), GRCORE_OK);
