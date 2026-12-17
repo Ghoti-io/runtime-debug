@@ -154,7 +154,7 @@ GRDBG_Result grdbg_snapshot_ensure(GRDBG_Debugger * d) {
   d->frame_total = 0;
   d->snapshot_run_epoch = grcore_context_run_epoch(d->context);
   GRCORE_AbstractFrame frame;
-  while (grcore_frame_walk_next(&walk, &frame)) {
+  while (grdbg_frame_next(d->context, &walk, &frame)) {
     if (d->frame_total < d->limits.max_frames) {
       if (d->frame_count == d->frame_capacity) {
         size_t capacity = d->frame_capacity == 0 ? 16 : d->frame_capacity * 2;
@@ -196,9 +196,10 @@ GRDBG_Result grdbg_snapshot_ensure(GRDBG_Debugger * d) {
  * native base and code site, and their guest-frame reference is only the
  * pairing anchor (its slots are stale). */
 static bool same_live_frame(const GRCORE_AbstractFrame * saved,
-    const GRCORE_AbstractFrame * current, size_t depth) {
-  if (saved->context != current->context || saved->depth != depth ||
-      current->depth != depth || saved->identity.function !=
+    const GRCORE_AbstractFrame * current) {
+  /* `depth` is the walk's, which counts the records a debugger passes over. */
+  if (saved->context != current->context || saved->depth != current->depth ||
+      saved->identity.function !=
           current->identity.function || saved->identity.engine !=
           current->identity.engine || saved->identity.offset !=
           current->identity.offset || saved->slot_count !=
@@ -240,9 +241,9 @@ static GRDBG_Result frame_at(
     return GRDBG_ERR_INVALID;
   }
   for (size_t depth = 0; depth <= index; ++depth) {
-    if (!grcore_frame_walk_next(&walk, &current)) return GRDBG_ERR_INVALID;
+    if (!grdbg_frame_next(d->context, &walk, &current)) return GRDBG_ERR_INVALID;
   }
-  if (!same_live_frame(&f->frame, &current, index)) return GRDBG_ERR_INVALID;
+  if (!same_live_frame(&f->frame, &current)) return GRDBG_ERR_INVALID;
   if (f->frame.native_base == 0) {
     GRCORE_PollIdentity now;
     if (!grcore_stack_frame_valid(stack, f->frame.frame) ||
@@ -284,7 +285,7 @@ GRDBG_Result grdbg_debugger_frame(
   if (r != GRDBG_OK) {
     return r;
   }
-  out->depth = f->frame.depth;
+  out->depth = index;  // The walk's own depth counts the records passed over.
   out->name = f->name;
   out->file = f->frame.location.file;
   out->line = f->frame.location.line;

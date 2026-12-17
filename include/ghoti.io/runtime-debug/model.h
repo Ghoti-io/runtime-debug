@@ -292,7 +292,8 @@ GRDBG_API bool grdbg_debugger_armed(const GRDBG_Debugger * debugger);
 /**
  * @brief Starts a step from the stop in progress.
  *
- * Stepping is measured on the abstract frame walk: depth is the number of
+ * Stepping is measured on the abstract frame walk (continuation records, which
+ * stand for no call, passed over): depth is the number of
  * frames. Line engines use (file, line); instruction engines with line zero
  * use their full-width (function, offset) poll identity. For a line-zero
  * engine, *In* stops at the next poll at another depth (a deeper frame, or the

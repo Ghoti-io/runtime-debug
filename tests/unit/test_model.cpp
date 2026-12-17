@@ -1042,6 +1042,30 @@ TEST(Breakpoints, ABreakpointStopsBeforeItsLineRunsAndTheStackShowsIt) {
   EXPECT_EQ(grcore_context_pause_key(w.ctx, 0), grdbg_debugger_key());
 }
 
+// A callback that waits for a guest call it asked for leaves a continuation record on the guest stack
+// (runtime-core, a/continuation.h): no call of the program, so no line of the stack trace.
+TEST(Frames, AContinuationRecordIsNoFrameOfTheTrace) {
+  ToyWorld w(basic_program());
+  ASSERT_EQ(w.attach(), GRDBG_OK);
+  int line = 3;
+  uint64_t id;
+  ASSERT_EQ(grdbg_debugger_set_breakpoints(w.dbg, "a.toy", &line, 1, &id), GRDBG_OK);
+  w.run_to_pause();
+  GRCORE_Stack * stack = grcore_context_stack(w.ctx);
+  GRCORE_FrameRef record;
+  ASSERT_EQ(grcore_continuation_push(stack, w.toy.engine, 1, 0, 0, nullptr, 0, &record), GRCORE_OK);
+  size_t total = 0;
+  size_t available = 0;
+  ASSERT_EQ(grdbg_debugger_frames(w.dbg, &total, &available), GRDBG_OK);
+  EXPECT_EQ(total, 1u);
+  EXPECT_EQ(available, 1u);
+  GRDBG_Frame frame{};
+  ASSERT_EQ(grdbg_debugger_frame(w.dbg, 0, &frame), GRDBG_OK);
+  EXPECT_EQ(frame.line, 3);
+  EXPECT_EQ(frame.depth, 0u);
+  ASSERT_EQ(grcore_stack_pop(stack), GRCORE_OK);
+}
+
 TEST(Breakpoints, ASourceIsComparedByteForByte) {
   ToyWorld w(basic_program());
   ASSERT_EQ(w.attach(), GRDBG_OK);

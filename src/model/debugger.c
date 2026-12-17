@@ -102,7 +102,7 @@ static void read_place(GRCORE_Context * context, bool want_depth, Place * out) {
     return;
   }
   GRCORE_AbstractFrame frame;
-  if (!grcore_frame_walk_next(&walk, &frame)) {
+  if (!grdbg_frame_next(context, &walk, &frame)) {
     return;
   }
   out->file = frame.location.file;
@@ -111,7 +111,7 @@ static void read_place(GRCORE_Context * context, bool want_depth, Place * out) {
   out->identity = frame.identity;
   out->valid = true;
   if (want_depth) {
-    while (grcore_frame_walk_next(&walk, &frame)) {
+    while (grdbg_frame_next(context, &walk, &frame)) {
       out->depth++;
     }
   }

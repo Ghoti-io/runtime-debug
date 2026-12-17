@@ -34,6 +34,7 @@
 
 #include <ghoti.io/runtime-debug/model.h>
 
+#include <ghoti.io/runtime-core/a/continuation.h>
 #include <ghoti.io/runtime-core/runtime-core.h>
 
 #include <stdbool.h>
@@ -176,5 +177,26 @@ char * grdbg_arena_string(
  *   as the snapshot does, which ::grdbg_arena_release leaves alone. */
 char * grdbg_snapshot_string(
     GRDBG_Debugger * debugger, const char * text, size_t length);
+
+/**
+ * @brief The next frame of a walk that a debugger shows: a continuation record
+ *   (a callback waiting for a guest call it asked for, a/continuation.h) is a
+ *   frame of the guest stack that stands for no call of the program, and is
+ *   passed over. So it is no line of a stack trace and no level of a step.
+ */
+static inline bool grdbg_frame_next(const GRCORE_Context * context,
+    GRCORE_FrameWalk * walk, GRCORE_AbstractFrame * out) {
+  const GRCORE_Stack * stack = grcore_context_stack(context);
+  while (grcore_frame_walk_next(walk, out)) {
+    GRCORE_FrameKind kind;
+    /* A compiled frame has no stack reference, and is no record. */
+    if (out->frame.offset == 0 ||
+        grcore_stack_frame_kind(stack, out->frame, &kind) != GRCORE_OK ||
+        kind != GRCORE_FRAME_BOUNDARY) {
+      return true;
+    }
+  }
+  return false;
+}
 
 #endif /* GHOTI_IO_GRDBG_SRC_MODEL_MODEL_INTERNAL_H */
