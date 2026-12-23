@@ -1,154 +1,291 @@
 # Ghoti.io Runtime-debug
 
-The debugger of the Ghoti.io language runtime stack, in C: one *debug model* of
-breakpoints, stepping and the state of a stop, attached to a
-[`runtime-core`](../runtime-core) context, and a thin Debug Adapter Protocol
-(1.71) adapter over a transport the host binds. A developer sets a breakpoint
-in an editor such as VS Code, the guest stops at the line, and the editor shows
-the call stack, the scopes and the variables; it steps in, over and out and
-continues. The debugger names no engine: it learns what a frame means from the
-descriptor the engine registered, and an engine never names the debugger.
+A debugger for the Ghoti.io language engines. Set a breakpoint in a script, step
+through it, and look at its variables, from your own C program or from an editor
+such as VS Code.
 
-Attaching a debugger changes nothing about the program: it allocates only from
-its own allocator, charges no fuel, reads frames only where a debugger may, and
-while it has nothing to do it leaves the poll's one-load fast path alone. That
-claim is tested, with a comparison that is itself shown to fail on a "debugger"
-that does charge fuel or write a slot.
+**Just want to debug a script?** The `tang` command of
+[Lang-tang](https://github.com/Ghoti-io/lang-tang) has this library built in:
+`tang --dap` speaks the protocol editors use. This library is for people who
+want debugging in their own program, or in a language of their own.
 
-Nothing is released. So far there is the model, the adapter and its framing and
-limits, two transports (POSIX descriptors and a memory buffer), a fuzz
-harness, the gates, an example host and the benchmark harness.
+It is written in C17, works from C++, and is part of the
+[Ghoti.io suite](https://github.com/Ghoti-io/suite).
 
-## Example
+**Contents:** [A first look](#a-first-look) · [Get it](#get-it) · [What's in the box](#whats-in-the-box) · [Connect an editor](#connect-an-editor) · [How it fits with the other runtime libraries](#how-it-fits-with-the-other-runtime-libraries) · [Good to know](#good-to-know) · [Learn more](#learn-more) · [Platforms](#platforms-and-status) · [Working on Runtime-debug](#working-on-runtime-debug)
+
+## A first look
+
+This program, `show.c`, runs a five-line Lang-tang script with a breakpoint on
+its third line, and prints the script's variables at every stop:
 
 ```c
-#include <ghoti.io/runtime-debug/runtime-debug.h>
+#include <ghoti.io/lang-tang/compile.h>
+#include <ghoti.io/lang-tang/execution.h>
+#include <ghoti.io/lang-tang/lang-tang.h>
 #include <ghoti.io/runtime-core/runtime-core.h>
+#include <ghoti.io/runtime-debug/runtime-debug.h>
+#include <ghoti.io/runtime-heap/runtime-heap.h>
+#include <stdio.h>
 
-/* group, context and engine set up as for any host, then: */
-GRDBG_Debugger * debugger;
-grdbg_debugger_attach(context, NULL, &debugger);     /* dies with the context */
+static const char * source =
+    "total = 0;\n"
+    "for (n : [5, 7]) {\n"
+    "  total = total + n;\n"
+    "}\n"
+    "print(total);\n";
 
-GRDBG_Transport * transport;
-grdbg_transport_create_fd(connection, connection, NULL, &transport);
-GRDBG_Dap * dap;
-grdbg_dap_create(debugger, transport, NULL, &dap);
-
-GRDBG_ServeResult serve;
-grdbg_dap_serve(dap, &serve);                         /* until configurationDone */
-GRCORE_Outcome outcome;
-grcore_run(context, entry, state, &outcome);
-while (outcome == GRCORE_OUTCOME_PAUSED) {
-  grdbg_dap_notify_stopped(dap);                      /* why, and where */
-  grdbg_dap_serve(dap, &serve);                       /* stackTrace, variables, next... */
-  grcore_resume(context, &outcome);
+// Prints where the script stopped, and its variables.
+static void show_stop(GRDBG_Debugger * debugger) {
+  GRDBG_Frame frame;
+  GRDBG_Scope scope;
+  size_t scopes = 0;
+  if (grdbg_debugger_frame(debugger, 0, &frame) != GRDBG_OK
+      || grdbg_debugger_scope_count(debugger, 0, &scopes) != GRDBG_OK) {
+    return;
+  }
+  printf("stopped at %s:%d\n", frame.file, frame.line);
+  for (size_t s = 0; s < scopes; s++) {
+    if (grdbg_debugger_scope(debugger, 0, s, &scope) != GRDBG_OK) {
+      return;
+    }
+    for (size_t v = 0; v < scope.variable_count; v++) {
+      GRDBG_Variable variable;
+      if (grdbg_debugger_variable(debugger, 0, s, v, &variable) == GRDBG_OK) {
+        printf("  %s = %s\n", variable.name, variable.text);
+      }
+    }
+  }
 }
-grdbg_dap_notify_finished(dap, 0);
+
+int main(void) {
+  GLTANG_Tree * tree = NULL;
+  GLTANG_Program * program = NULL;
+  GRCORE_Group * group = NULL;
+  GRCORE_Context * context = NULL;
+  GRHEAP_Heap * heap = NULL;
+  GLTANG_Execution * execution = NULL;
+  GRDBG_Debugger * debugger = NULL;
+  GRCORE_Outcome outcome;
+  int status = 1;
+
+  // Get a Lang-tang script ready to run.
+  if (gltang_parse(source, GLTANG_PARSE_SCRIPT, NULL, &tree) != GLTANG_OK
+      || gltang_compile(tree, "sum.tang", NULL, &program) != GLTANG_OK
+      || grcore_group_create(NULL, NULL, &group) != GRCORE_OK
+      || grcore_context_create(group, NULL, &context) != GRCORE_OK
+      || grheap_heap_create(context, NULL, &heap) != GRHEAP_OK
+      || gltang_execution_create(context, program, &execution) != GLTANG_OK
+      || gltang_execution_set_statement_polls(execution, true) != GLTANG_OK) {
+    fprintf(stderr, "could not set up the script\n");
+    goto done;
+  }
+
+  // Attach a debugger, with a breakpoint on line 3.
+  int line = 3;
+  uint64_t breakpoint;
+  if (grdbg_debugger_attach(context, NULL, &debugger) != GRDBG_OK
+      || grdbg_debugger_set_breakpoints(debugger, "sum.tang", &line, 1,
+             &breakpoint) != GRDBG_OK) {
+    fprintf(stderr, "could not set up the debugger\n");
+    goto done;
+  }
+
+  // Each stop is an ordinary pause.
+  GRCORE_Result result =
+      grcore_run(context, gltang_execution_entry, execution, &outcome);
+  while (result == GRCORE_OK && outcome == GRCORE_OUTCOME_PAUSED) {
+    show_stop(debugger);
+    grdbg_debugger_continue(debugger);
+    result = grcore_resume(context, &outcome);
+  }
+  if (result == GRCORE_OK) {
+    printf("finished\n");
+    status = 0;
+  }
+
+done:
+  if (context) {
+    grcore_context_destroy(context);  // Destroys the debugger too.
+  }
+  if (group) {
+    grcore_group_destroy(group);
+  }
+  gltang_program_release(program);
+  gltang_tree_destroy(tree);
+  return status;
+}
 ```
 
-[examples/dap_session.c](examples/dap_session.c) is a complete host: it binds
-and accepts a loopback socket (the library never does), runs a client thread
-that plays a scripted session, and prints the conversation.
+It prints:
 
-## Building
+```
+stopped at sum.tang:3
+  total = 0
+  n = 5
+stopped at sum.tang:3
+  total = 5
+  n = 7
+finished
+```
 
-`runtime-debug` depends on `cutil`, `runtime-core` and `text` (for JSON),
-found through pkg-config only. Build the suite first from the workspace root
-(`./bootstrap.sh`), then:
+To step instead of running to the next breakpoint, call `grdbg_debugger_step()`
+in place of `grdbg_debugger_continue()`.
+
+## Get it
+
+Runtime-debug comes with the Ghoti.io suite. Follow the
+[suite's instructions](https://github.com/Ghoti-io/suite) to build and install
+the libraries, then compile your program with:
+
+```bash
+cc -o show show.c $(pkg-config --cflags --libs ghoti.io-runtime-debug-0 ghoti.io-lang-tang-0)
+```
+
+The suite's "Use a library in your program" section covers the setup this
+command needs.
+
+`ghoti.io-lang-tang-0` is there for the script. Runtime-debug itself does not
+need it.
+
+## What's in the box
+
+`<ghoti.io/runtime-debug/runtime-debug.h>` includes everything.
+
+| I want to... | Header | Start with |
+| --- | --- | --- |
+| Set breakpoints, step, and read frames and variables | [`model.h`](include/ghoti.io/runtime-debug/model.h) | `grdbg_debugger_attach()` |
+| Let an editor do those things | [`dap.h`](include/ghoti.io/runtime-debug/dap.h) | `grdbg_dap_create()` |
+| Connect the two ends | [`transport.h`](include/ghoti.io/runtime-debug/transport.h) | `grdbg_transport_create_fd()` |
+| Limit what a client can send or ask for | [`limits.h`](include/ghoti.io/runtime-debug/limits.h) | `grdbg_limits_default()` |
+
+## Connect an editor
+
+Editors talk to debuggers in the Debug Adapter Protocol (DAP). Give the library
+an open connection and it answers the editor. This is the heart of such a
+program, for a `context` that is ready to run:
+
+```c
+#include <ghoti.io/runtime-core/runtime-core.h>
+#include <ghoti.io/runtime-debug/runtime-debug.h>
+
+// `connection` is a socket you accepted, or any open file descriptor.
+GRCORE_Result debug_run(GRCORE_Context * context, GRCORE_EntryFn entry,
+    void * state, int connection) {
+  GRDBG_Debugger * debugger = NULL;
+  GRDBG_Transport * transport = NULL;
+  GRDBG_Dap * dap = NULL;
+  GRDBG_ServeResult next = GRDBG_SERVE_RESUME;
+  GRCORE_Outcome outcome;
+  GRCORE_Result result = GRCORE_ERR_INVALID;
+
+  if (grdbg_debugger_attach(context, NULL, &debugger) != GRDBG_OK
+      || grdbg_transport_create_fd(connection, connection, NULL, &transport)
+          != GRDBG_OK
+      || grdbg_dap_create(debugger, transport, NULL, &dap) != GRDBG_OK) {
+    goto done;
+  }
+
+  grdbg_dap_serve(dap, &next);  // Until the editor has set its breakpoints.
+  result = grcore_run(context, entry, state, &outcome);
+  while (result == GRCORE_OK && outcome == GRCORE_OUTCOME_PAUSED) {
+    grdbg_dap_notify_stopped(dap);
+    grdbg_dap_serve(dap, &next);  // Until the editor says to go on.
+    if (next == GRDBG_SERVE_TERMINATE) {
+      grcore_context_terminate(context);
+    }
+    result = grcore_resume(context, &outcome);
+  }
+  grdbg_dap_notify_finished(dap, result == GRCORE_OK ? 0 : 1);
+  grdbg_dap_serve(dap, &next);  // Let the editor say goodbye.
+
+done:
+  grdbg_dap_destroy(dap);
+  grdbg_transport_destroy(transport);
+  return result;
+}
+```
+
+[`examples/dap_session.c`](examples/dap_session.c) is a complete program with a
+socket and a client. Your program should also check what `grdbg_dap_serve()`
+returns, in case the connection breaks.
+
+## How it fits with the other runtime libraries
+
+| Library | What it adds to a language |
+| --- | --- |
+| [Runtime-core](https://github.com/Ghoti-io/runtime-core) | Limits, pausing, and the stack of calls a program is in. The other three need it. |
+| [Runtime-heap](https://github.com/Ghoti-io/runtime-heap) | Memory for the program's values, with garbage collection |
+| [Runtime-jit](https://github.com/Ghoti-io/runtime-jit) | Turning busy functions into machine code |
+| **Runtime-debug** (this one) | Breakpoints, stepping and looking at variables |
+
+The debugger does not know which language it is debugging. It asks Runtime-core
+what is on the stack, and the engine tells Runtime-core where each call is and
+what its variables are called.
+
+## Good to know
+
+- **It stops only where the engine checks in.** Lang-tang does that on every line
+  only if you call `gltang_execution_set_statement_polls()`. Without it, a
+  breakpoint on an ordinary line may never be reached.
+- **File names must match exactly.** A breakpoint's file is compared byte for byte
+  with the name the program was compiled under, `sum.tang` above.
+- **A stop is a pause like any other.** If you also set a fuel limit, the program
+  can pause for that too. `grdbg_debugger_stopped()` tells you which it was.
+- **Text and numbers from a stop last until you resume.** Copy what you want to
+  keep.
+- **It never opens a connection.** You accept the socket, and you decide who may
+  connect. Anyone who can reach it can control the program and read its variables.
+- **Some things are not there:** conditional breakpoints, breakpoints on data,
+  changing a variable, and working out expressions. Asking for the value of an
+  expression looks up a variable by name.
+
+## Learn more
+
+[Design](documentation/design.md) covers breakpoints, stepping, the protocol, and
+what a language engine must do to be debuggable. For the full reference, run
+`make docs` and open `docs/html/index.html`.
+
+## Platforms and status
+
+Runtime-debug has not had its first release, so its API can still change.
+
+| Platform | State |
+| --- | --- |
+| Linux on x86-64 | The main platform |
+| Linux on arm64 | Tested |
+| Windows on x86-64 | Built with MinGW and tested under Wine, not on a real Windows machine. `grdbg_transport_create_fd()` does not work there: supply your own `GRDBG_Transport`. |
+| macOS | No test results |
+
+## Working on Runtime-debug
+
+Runtime-debug needs [CUtil](https://github.com/Ghoti-io/cutil) for the basics,
+[Runtime-core](https://github.com/Ghoti-io/runtime-core) for the programs it
+debugs, and [Text](https://github.com/Ghoti-io/text) for the JSON in the
+protocol. The suite installs them for you. The tests also need
+[GoogleTest](https://github.com/google/googletest), and the fuzzers need Clang.
+
+From the directory that holds `suite/` and `libs/`, after a local install:
 
 ```bash
 export PKG_CONFIG_PATH="$PWD/.local/share/pkgconfig"
 make -C libs/runtime-debug test PREFIX="$PWD/.local"
 ```
 
-Pass `PREFIX=` to every `make`, including a throwaway one: the rpath is added
-only when it is set. `make help` lists the targets. The ones particular to
-this library:
-
-| Target | Does |
+| Command | What it does |
 | --- | --- |
-| `test` | build, `check-symbols`, `check-aliasing` (gcc only), `check-stamps`, the gates below, the fuzz replay, the examples, the unit tests, and one smoke run of the benchmark |
-| `examples` | build each program under `examples/` and run it; a failing example fails `test` |
-| `check-labels` | fail if a public header has no `@stability stable` label (every header here is `stable`) |
-| `check-edges` | fail on any `#include` or shared-object dependency on a Ghoti library other than `cutil`, `text`, `runtime-core` and this one |
-| `check-gates` | run each gate against a planted defect and a control, and against an empty tree, and fail unless each behaves |
-| `fuzz-replay` | feed every file of `tests/fuzz/corpus` once through the fuzz entry point in an ordinary build; fails on an empty corpus |
-| `fuzz-dap`, `fuzz-run-dap` | build the libFuzzer harness (clang) and run it for `FUZZ_TIME` seconds |
-| `bench` | run the benchmark harness in full; it prints a calibration result first |
-| `test-asan`, `test-tsan`, `test-valgrind-quiet` | the same tests under ASan+UBSan, ThreadSanitizer and Valgrind |
-| `coverage` | instrumented run and line report |
+| `make test` | Runs the tests, the examples and the build checks |
+| `make examples` | Builds and runs the examples |
+| `make test-asan` | Runs the tests with memory and undefined-behavior checks |
+| `make fuzz` | Feeds the protocol reader random input |
+| `make bench` | Runs the benchmarks |
+| `make help` | Lists everything else |
 
-## The API
+## License
 
-All headers are in `include/ghoti.io/runtime-debug/`, all labelled `stable`:
-this is the C embedding API of the debugger (AD-14). `runtime-debug.h`
-includes them all.
+LGPL-3.0-only. See [COPYING.LESSER](COPYING.LESSER) for the license, and
+[COPYING](COPYING) for the GPL text it is written as additional permissions
+on top of.
 
-| Header | Holds |
-| --- | --- |
-| `model.h` | `GRDBG_Debugger`: attached to a context under a cardinality-one YIELD key. Line and exact instruction breakpoints, instruction stepping, `continue`, `request_pause`, `disarm`, and the state of a stop: frames, scopes, variables and read-only memory. `GRDBG_FrameIdentity` gives a frame's full-width function/offset and optional name through a size-checked output, leaving the stable `GRDBG_Frame` layout unchanged. Knows nothing of JSON or of any protocol |
-| `dap.h` | `GRDBG_Dap`: a Debug Adapter Protocol session. `serve` answers requests until one asks the host to proceed, and `notify_stopped` and `notify_finished` emit the events |
-| `transport.h` | `GRDBG_Transport`: a stream pair the host binds (a leading `size`, defined with `GRDBG_TRANSPORT_INIT(user, read, write, close)`), with ready-made ones over POSIX descriptors and a memory buffer |
-| `limits.h` | `GRDBG_Limits`: the caps on headers, messages, JSON depth, breakpoints, frames and variables, with `grdbg_limits_default` |
-| `core.h`, `allocator.h`, `libver.h`, `macros.h`, `namespace.h` | the suite's results, allocator, version and symbol namespacing |
-
-**One model, thin adapters.** The model has the debug logic and the adapter
-translates and maps ids. A second protocol (CDP, later) is another adapter
-over the same model.
-
-**Who owns what.** The debugger owns every string and id it returns, and they
-are valid until the next resume. The host owns the transport, the session and
-the context; destroy the session before the context.
-
-**How it stops a program.** The debugger is a YIELD handler plus a sticky
-request kind of its own. It arms (posts the kind through the context's port)
-when it holds a breakpoint, a step or a pause request, and disarms when it
-holds none, so an attached debugger with nothing to do costs a poll nothing.
-At a slow poll the handler reads the innermost frame, and votes to pause when a
-breakpoint matches its (source, line), a step is satisfied or a pause was
-asked for. It never votes at a poll that cannot pause to the host (the runtime
-poll of a native, or a poll inside a nested activation), because core would
-turn that pause into an unwind and the program would no longer be the one that
-was being looked at.
-
-**The granularity limit.** A line breakpoint fires where the engine polls at
-that line. An engine that polls only at function entry and loop back-edges
-stops only there. This is the contract between an engine and its debugger, and
-`documentation/design.md` states it for the engine's authors.
-
-**Stepping** is measured on the abstract frame walk: depth is the number of
-frames, a location is (file, line). *In* stops at the next poll whose
-(location, depth) differs; *over* at the next poll with depth not greater and a
-different location, or a smaller depth; *out* at the next poll with a smaller
-depth, and with no outer frame it runs to the end. A breakpoint reached on the
-way wins; a pause for any other reason cancels the step.
-
-Instruction granularity is advertised and accepted for `next` and `stepIn`.
-`next` uses one-instruction step-over, so a call returns to its caller before
-the stop; `stepIn` stops at the next instruction identity, including a callee
-entry. Source-less frames use the exact identity for the next step-in stop.
-
-Instruction references are engine-scoped: DAP uses
-`grdbg:<engine-id>:<function>:<offset>`. The context-local engine id is part
-of the identity, so equal function/offset pairs in different engines cannot
-share a breakpoint or a verification result.
-
-**Threads.** A debugger is used from its context's owner thread; every
-function that acts on it refuses another thread with `GRDBG_ERR_INVALID` (its
-queries answer NULL, false or zero). It migrates with the context. There is no
-I/O thread: protocol I/O runs on the owner thread, while the context is
-stopped, and reading guest state from another thread is never offered (AD-6).
-
-**What is not offered.** No expression evaluation (`evaluate` looks a name up),
-no structured expansion of a value, no conditional, function or data
-breakpoints, no `setVariable`, no `source` request, no remote-debugging policy,
-and nothing listens or accepts inside the library.
-
-[examples/README.md](examples/README.md) indexes the runnable examples by what
-they show, and `make examples` builds and runs each.
-
-## Status
-
-Version 0.0.0, unreleased. The design and the alternatives it rejected are in
-[documentation/design.md](documentation/design.md). Patches are not being
-accepted at this time; see [CONTRIBUTING.md](CONTRIBUTING.md).
+Contributions are not being accepted at this time; see
+[CONTRIBUTING.md](CONTRIBUTING.md) for what is useful instead.
